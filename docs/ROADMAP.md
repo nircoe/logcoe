@@ -22,7 +22,7 @@
 
 ## Feature Requests
 
-Open an issue on GitHub with the "enhancement" label, or write to nircoe@gmail.com.
+Open an issue on GitHub with the "enhancement" label, or write to games@nircoe.com.
 
 ## Versioning
 

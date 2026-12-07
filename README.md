@@ -88,6 +88,9 @@ int main()
     // Change log level at runtime
     logcoe::set_log_level(logcoe::log_level::warning);
 
+    // Set one output only: the console stays at WARNING, the file gets everything
+    logcoe::set_log_level(logcoe::log_level::debug, logcoe::log_output::file);
+
     logcoe::shutdown();
     return 0;
 }
@@ -97,7 +100,7 @@ int main()
 
 - Thread-safe, one mutex guards every call
 - Log levels debug, info, warning and error, filtered at runtime
-- Console and file output at the same time
+- Console and file output at the same time, each with its own log level
 - Log level, console stream, log file and time format can change at runtime
 - One public header, built as a static library
 - Windows, Linux and macOS
@@ -110,11 +113,14 @@ All functions are declared in `include/logcoe.hpp`, with their default arguments
 - `initialize` can be called more than once. Later calls ignore their arguments and only raise a counter.
   Logging stops after the matching number of `shutdown` calls.
 - The logging functions and the setters do nothing before `initialize`.
+- Console and file each have a level. `initialize` and `set_log_level(level)` set both,
+  `set_log_level(level, target)` sets one. `get_log_level(target)` returns that output's level,
+  `get_log_level()` the lower of the two.
 - The logging functions take an optional `source` and a `flush` flag (default `true`).
   A message logged with `flush==false` may stay in the stream buffer until the next `logcoe::flush()` or `shutdown()`.
   `logcoe::flush()` flushes the console and file outputs.
 - `debugf`, `infof`, `warningf` and `errorf` take a `std::format` string and arguments. `std::format_string` checks
-  the format string at compile time, so a bad one does not build. A message below the log level is not formatted.
+  the format string at compile time, so a bad one does not build. A message below both levels is not formatted.
   They use the default source and `flush==true`. To pass a `source` or `flush`, format the message yourself and call
   the plain function. A `std::formatter` that throws propagates out of the call.
 - The public header includes `<format>`.
@@ -154,7 +160,7 @@ compile time. Call sites compile unchanged, but nothing is logged, formatted or 
 - `initialize`, `debug`/`info`/`warning`/`error`, `flush`, `shutdown` and the other setters do nothing.
   `debugf`/`infof`/`warningf`/`errorf` return early because `get_log_level()` is `none`, so they do not format.
 - `is_initialized()` returns `false`.
-- `get_log_level()` returns `log_level::none`.
+- `get_log_level()` and `get_log_level(target)` return `log_level::none`.
 - `set_file_output(...)` returns success and never creates a file.
 - `set_time_format(...)` returns success.
 

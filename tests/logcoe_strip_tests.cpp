@@ -62,6 +62,15 @@ TEST_F(LogcoeStripTests, InitializeAndStateQueries)
         logcoe::set_log_level(logcoe::log_level::debug);
         EXPECT_EQ(logcoe::get_log_level(), logcoe::log_level::none);
     }
+
+    // Test 4: per output levels stay none
+    {
+        logcoe::set_log_level(logcoe::log_level::debug, logcoe::log_output::console);
+        logcoe::set_log_level(logcoe::log_level::debug, logcoe::log_output::file);
+
+        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::console), logcoe::log_level::none);
+        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::file), logcoe::log_level::none);
+    }
 }
 
 //==============================================================================
