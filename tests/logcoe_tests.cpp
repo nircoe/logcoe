@@ -709,7 +709,7 @@ TEST_F(LogcoeTests, TimeFormat)
 
 TEST_F(LogcoeTests, DefaultFilename)
 {
-    // Test 1: initialize with an empty filename
+    // Test 1: initialize with the default filename
     {
         logcoe::initialize(logcoe::log_level::debug, "", true, true);
 
@@ -720,7 +720,17 @@ TEST_F(LogcoeTests, DefaultFilename)
         remove_created_default_logs();
     }
 
-    // Test 2: set_file_output with an empty filename
+    // Test 2: initialize with an empty filename
+    {
+        logcoe::initialize(logcoe::log_level::debug, "", true, true, "");
+
+        expect_default_logs_are_plain_files();
+
+        logcoe::shutdown();
+        remove_created_default_logs();
+    }
+
+    // Test 3: set_file_output with an empty filename
     {
         logcoe::initialize();
 
@@ -732,7 +742,7 @@ TEST_F(LogcoeTests, DefaultFilename)
         remove_created_default_logs();
     }
 
-    // Test 3: default filename ignores the time format
+    // Test 4: default filename ignores the time format
     {
         logcoe::initialize();
         EXPECT_TRUE(logcoe::set_time_format("%H:%M:%S").has_value());

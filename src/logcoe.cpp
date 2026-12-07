@@ -18,8 +18,8 @@ using logcoe::log_output;
 namespace
 {
     unsigned int g_init_counter = 0;
-    log_level g_console_level = log_level::info;
-    log_level g_file_level = log_level::info;
+    log_level g_console_level = log_level::none;
+    log_level g_file_level = log_level::none;
     std::string g_default_source = "";
     std::mutex g_mutex;
     std::string g_filename = "logcoe.log";
@@ -139,9 +139,9 @@ namespace
 
             if (filename != g_filename) g_filename = filename;
 
-            if (g_filename == "logcoe.log") g_filename = get_default_filename();
+            if (g_filename.empty() || g_filename == "logcoe.log") g_filename = get_default_filename();
 
-            if (g_use_file && !filename.empty())
+            if (g_use_file)
             {
                 if (g_file_stream.is_open()) g_file_stream.close();
 

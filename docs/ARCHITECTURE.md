@@ -55,8 +55,8 @@ std::mutex g_mutex;
 
 #### State Management
 ```cpp
-log_level g_console_level = log_level::info;
-log_level g_file_level = log_level::info;
+log_level g_console_level = log_level::none;
+log_level g_file_level = log_level::none;
 bool g_use_file = false;
 bool g_use_console = true;
 std::string g_time_format = "%d/%m/%Y__%H:%M:%S";
@@ -169,7 +169,7 @@ std::tm tm_now;
 - `initialize` creates missing parent directories and deletes an existing file at the path
 - `set_file_output` opens the file for writing, which truncates an existing file
 - With the default filename `logcoe.log`, `initialize` uses a timestamped name like `logcoe_2026-10-09_14-30-00.log`
-- `set_file_output("")` does the same
+- An empty filename does the same, in `initialize` and in `set_file_output`
 - The timestamped name does not depend on `set_time_format`
 - File permissions are the OS defaults
 
