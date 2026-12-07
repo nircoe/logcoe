@@ -55,7 +55,8 @@ std::mutex g_mutex;
 
 #### State Management
 ```cpp
-log_level g_log_level = log_level::info;
+log_level g_console_level = log_level::info;
+log_level g_file_level = log_level::info;
 bool g_use_file = false;
 bool g_use_console = true;
 std::string g_time_format = "%d/%m/%Y__%H:%M:%S";
@@ -112,11 +113,9 @@ Format message with metadata
     ↓
 write_to_outputs()
     ↓
-Check log level filtering
+Write to console (if enabled and the level passes)
     ↓
-Write to console (if enabled)
-    ↓
-Write to file (if enabled)
+Write to file (if enabled and the level passes)
     ↓
 Flush streams (if requested)
     ↓
@@ -187,9 +186,9 @@ Under `NDEBUG`, the whole anonymous-namespace implementation is compiled out wit
 build carries none of its code or state. The public `logcoe::` functions in `src/logcoe.cpp` switch to a separate
 `#ifdef NDEBUG` branch of no-op stubs, so call sites compile unchanged.
 
-Four stubs return a fixed value because there is no state left to report:
+Five stubs return a fixed value because there is no state left to report:
 - `is_initialized()` returns `false`
-- `get_log_level()` returns `log_level::none`
+- `get_log_level()` and `get_log_level(target)` return `log_level::none`
 - `set_file_output()` and `set_time_format()` return success, and no file is ever created
 
 A stripped build never changes a caller's control flow. The guard is the bare `NDEBUG` macro, not the "Release"
@@ -213,11 +212,12 @@ debug (0) < info (1) < warning (2) < error (3) < none (4)
 ```
 
 ```cpp
-if (g_init_counter == 0 || std::to_underlying(level) < std::to_underlying(g_log_level)) return;
+if (g_use_console && g_console_stream && level >= g_console_level)  // console
+if (g_use_file && level >= g_file_level)                             // file
 ```
 
-- Levels are compared as integers
-- The check is in `write_to_outputs()`, after the message is formatted. Filtered messages are dropped there
+- Console and file each have their own level, compared by enum order
+- The checks are in `write_to_outputs()`, after the message is formatted. Each output drops what is below its level
 
 ### Format-style Calls
 ```
@@ -232,6 +232,8 @@ info(message)  (the Logging Process above)
 
 - `debugf`, `infof`, `warningf` and `errorf` are templates in `logcoe.hpp`, so the format string is checked at
   compile time through `std::format_string`
+- `get_log_level()` is the lower of the two levels. A disabled output's level still counts, so a message can be
+  formatted and then dropped
 - `get_log_level()` and the plain-string function each lock `g_mutex`, one after the other, never nested
 - `std::format` runs in the caller's thread outside `g_mutex`. A user `std::formatter` that throws propagates out of
   the call, the only way the API can throw
@@ -263,7 +265,6 @@ info(message)  (the Logging Process above)
 
 ### Exception Safety
 - The API reports failures through return values and does not throw by design
-- File streams close through RAII
 - The mutex keeps state consistent when an operation fails
 
 ## Performance Characteristics
