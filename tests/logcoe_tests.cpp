@@ -249,6 +249,166 @@ TEST_F(LogcoeTests, LogLevel)
 }
 
 //==============================================================================
+//                        Per Output Log Level
+//==============================================================================
+
+TEST_F(LogcoeTests, PerOutputFiltering)
+{
+    // Test 1: console at warning, file at debug
+    {
+        logcoe::initialize(logcoe::log_level::debug, "", true, true, m_test_filename);
+        logcoe::set_console_output(m_test_stream);
+        logcoe::set_log_level(logcoe::log_level::warning, logcoe::log_output::console);
+
+        logcoe::debug("Debug message");
+        logcoe::warning("Warning message");
+
+        const std::string console_content = m_test_stream.str();
+        EXPECT_FALSE(matches_log_pattern(console_content, logcoe::log_level::debug, "Debug message"));
+        EXPECT_TRUE(matches_log_pattern(console_content, logcoe::log_level::warning, "Warning message"));
+
+        const std::string file_content = read_log_file(m_test_filename);
+        EXPECT_TRUE(matches_log_pattern(file_content, logcoe::log_level::debug, "Debug message"));
+        EXPECT_TRUE(matches_log_pattern(file_content, logcoe::log_level::warning, "Warning message"));
+
+        logcoe::shutdown();
+    }
+
+    // Test 2: console at debug, file at warning
+    {
+        m_test_stream.str("");
+        logcoe::initialize(logcoe::log_level::debug, "", true, true, m_test_filename);
+        logcoe::set_console_output(m_test_stream);
+        logcoe::set_log_level(logcoe::log_level::warning, logcoe::log_output::file);
+
+        logcoe::debug("Debug message");
+        logcoe::warning("Warning message");
+
+        const std::string console_content = m_test_stream.str();
+        EXPECT_TRUE(matches_log_pattern(console_content, logcoe::log_level::debug, "Debug message"));
+        EXPECT_TRUE(matches_log_pattern(console_content, logcoe::log_level::warning, "Warning message"));
+
+        const std::string file_content = read_log_file(m_test_filename);
+        EXPECT_FALSE(matches_log_pattern(file_content, logcoe::log_level::debug, "Debug message"));
+        EXPECT_TRUE(matches_log_pattern(file_content, logcoe::log_level::warning, "Warning message"));
+
+        logcoe::shutdown();
+    }
+
+    // Test 3: console at none is silent while the file still logs
+    {
+        m_test_stream.str("");
+        logcoe::initialize(logcoe::log_level::debug, "", true, true, m_test_filename);
+        logcoe::set_console_output(m_test_stream);
+        logcoe::set_log_level(logcoe::log_level::none, logcoe::log_output::console);
+
+        logcoe::error("Error message");
+
+        EXPECT_TRUE(m_test_stream.str().empty());
+        EXPECT_TRUE(matches_log_pattern(read_log_file(m_test_filename), logcoe::log_level::error, "Error message"));
+
+        logcoe::shutdown();
+    }
+
+    // Test 4: a file level set before set_file_output applies once the file is on
+    {
+        logcoe::initialize();
+        logcoe::set_console_output(m_test_stream);
+        logcoe::set_log_level(logcoe::log_level::error, logcoe::log_output::file);
+
+        EXPECT_TRUE(logcoe::set_file_output(m_test_filename).has_value());
+        logcoe::warning("Warning message");
+        logcoe::error("Error message");
+
+        const std::string file_content = read_log_file(m_test_filename);
+        EXPECT_FALSE(matches_log_pattern(file_content, logcoe::log_level::warning, "Warning message"));
+        EXPECT_TRUE(matches_log_pattern(file_content, logcoe::log_level::error, "Error message"));
+
+        logcoe::shutdown();
+    }
+
+    // Test 5: f functions format only what at least one output accepts
+    {
+        m_test_stream.str("");
+        logcoe::initialize(logcoe::log_level::debug, "", true, true, m_test_filename);
+        logcoe::set_console_output(m_test_stream);
+        logcoe::set_log_level(logcoe::log_level::error, logcoe::log_output::console);
+        logcoe::set_log_level(logcoe::log_level::warning, logcoe::log_output::file);
+        g_format_count = 0;
+
+        logcoe::infof("info {}", counted_value{});
+        EXPECT_EQ(g_format_count, 0);
+
+        logcoe::warningf("warning {}", counted_value{});
+        EXPECT_EQ(g_format_count, 1);
+
+        EXPECT_TRUE(m_test_stream.str().empty());
+        EXPECT_TRUE(matches_log_pattern(read_log_file(m_test_filename), logcoe::log_level::warning, "warning"));
+    }
+}
+
+TEST_F(LogcoeTests, PerOutputLevelState)
+{
+    // Test 1: initialize sets both levels
+    {
+        logcoe::initialize(logcoe::log_level::warning);
+
+        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::console), logcoe::log_level::warning);
+        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::file), logcoe::log_level::warning);
+        EXPECT_EQ(logcoe::get_log_level(), logcoe::log_level::warning);
+    }
+
+    // Test 2: get_log_level returns the lower of two differing levels
+    {
+        logcoe::set_log_level(logcoe::log_level::error, logcoe::log_output::console);
+        logcoe::set_log_level(logcoe::log_level::debug, logcoe::log_output::file);
+
+        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::console), logcoe::log_level::error);
+        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::file), logcoe::log_level::debug);
+        EXPECT_EQ(logcoe::get_log_level(), logcoe::log_level::debug);
+
+        logcoe::set_log_level(logcoe::log_level::info, logcoe::log_output::console);
+        logcoe::set_log_level(logcoe::log_level::error, logcoe::log_output::file);
+
+        EXPECT_EQ(logcoe::get_log_level(), logcoe::log_level::info);
+    }
+
+    // Test 3: a second initialize leaves differing levels alone
+    {
+        logcoe::initialize(logcoe::log_level::debug);
+
+        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::console), logcoe::log_level::info);
+        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::file), logcoe::log_level::error);
+    }
+
+    // Test 4: set_log_level without a target overrides both
+    {
+        logcoe::set_log_level(logcoe::log_level::warning);
+
+        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::console), logcoe::log_level::warning);
+        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::file), logcoe::log_level::warning);
+    }
+
+    // Test 5: both levels are none after shutdown
+    {
+        logcoe::shutdown();
+        logcoe::shutdown();
+
+        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::console), logcoe::log_level::none);
+        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::file), logcoe::log_level::none);
+    }
+
+    // Test 6: set_log_level with a target before initialize has no effect
+    {
+        logcoe::set_log_level(logcoe::log_level::debug, logcoe::log_output::console);
+        logcoe::set_log_level(logcoe::log_level::debug, logcoe::log_output::file);
+
+        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::console), logcoe::log_level::none);
+        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::file), logcoe::log_level::none);
+    }
+}
+
+//==============================================================================
 //                        Console
 //==============================================================================
 

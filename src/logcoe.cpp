@@ -1,4 +1,5 @@
 #include <logcoe.hpp>
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <ctime>
@@ -9,15 +10,16 @@
 #include <mutex>
 #include <string_view>
 #include <system_error>
-#include <utility>
 
 using logcoe::log_level;
+using logcoe::log_output;
 
 #ifndef NDEBUG
 namespace
 {
     unsigned int g_init_counter = 0;
-    log_level g_log_level = log_level::info;
+    log_level g_console_level = log_level::info;
+    log_level g_file_level = log_level::info;
     std::string g_default_source = "";
     std::mutex g_mutex;
     std::string g_filename = "logcoe.log";
@@ -79,15 +81,15 @@ namespace
                               log_level level = log_level::info,
                               bool flush_ = true)
         {
-            if (g_init_counter == 0 || std::to_underlying(level) < std::to_underlying(g_log_level)) return;
+            if (g_init_counter == 0) return;
 
-            if (g_use_console && g_console_stream)
+            if (g_use_console && g_console_stream && level >= g_console_level)
             {
                 *g_console_stream << formatted_message << '\n';
                 if (flush_) g_console_stream->flush();
             }
 
-            if (g_use_file)
+            if (g_use_file && level >= g_file_level)
             {
                 g_file_stream << formatted_message << '\n';
                 if (flush_) g_file_stream.flush();
@@ -128,7 +130,8 @@ namespace
             if (g_init_counter++ > 0)
                 return write_to_outputs("[logcoe] Already initialized, ignoring new configurations");
 
-            g_log_level = level;
+            g_console_level = level;
+            g_file_level = level;
             g_default_source = default_source;
             g_use_console = enable_console;
             if (g_use_console && !g_console_stream) g_console_stream = &std::cout;
@@ -159,7 +162,7 @@ namespace
                 }
             }
 
-            write_to_outputs(std::format("[logcoe] Initialized, log level: {}", get_log_level_as_string(g_log_level)));
+            write_to_outputs(std::format("[logcoe] Initialized, log level: {}", get_log_level_as_string(level)));
         }
 
         void flush()
@@ -184,7 +187,8 @@ namespace
             g_console_stream = nullptr;
             g_use_console = false;
             g_use_file = false;
-            g_log_level = log_level::none;
+            g_console_level = log_level::none;
+            g_file_level = log_level::none;
             g_filename = "logcoe.log";
             g_init_counter = 0;
         }
@@ -194,7 +198,19 @@ namespace
             std::scoped_lock lock(g_mutex);
             if (g_init_counter == 0) return;
 
-            g_log_level = level;
+            g_console_level = level;
+            g_file_level = level;
+        }
+
+        void set_log_level(log_level level, log_output target)
+        {
+            std::scoped_lock lock(g_mutex);
+            if (g_init_counter == 0) return;
+
+            if (target == log_output::console)
+                g_console_level = level;
+            else
+                g_file_level = level;
         }
 
         void set_console_output(std::ostream &stream)
@@ -296,7 +312,14 @@ namespace
         {
             std::scoped_lock lock(g_mutex);
 
-            return g_log_level;
+            return std::min(g_console_level, g_file_level);
+        }
+
+        log_level get_log_level(log_output target)
+        {
+            std::scoped_lock lock(g_mutex);
+
+            return target == log_output::console ? g_console_level : g_file_level;
         }
 
         void debug(std::string_view message, std::string_view source, bool flush_)
@@ -331,6 +354,7 @@ namespace logcoe
     void shutdown() { }
 
     void set_log_level(log_level) { }
+    void set_log_level(log_level, log_output) { }
     void set_console_output(std::ostream &) { }
     std::expected<void, error_reason> set_file_output(const std::string &) { return {}; }
     void disable_console_output() { }
@@ -339,6 +363,7 @@ namespace logcoe
 
     bool is_initialized() { return false; }
     log_level get_log_level() { return log_level::none; }
+    log_level get_log_level(log_output) { return log_level::none; }
 
     void debug(std::string_view, std::string_view, bool) { }
     void info(std::string_view, std::string_view, bool) { }
@@ -358,6 +383,7 @@ namespace logcoe
     void shutdown() { internal::shutdown(); }
 
     void set_log_level(log_level level) { internal::set_log_level(level); }
+    void set_log_level(log_level level, log_output target) { internal::set_log_level(level, target); }
     void set_console_output(std::ostream &stream) { internal::set_console_output(stream); }
     std::expected<void, error_reason> set_file_output(const std::string &filename)
     {
@@ -372,6 +398,7 @@ namespace logcoe
 
     bool is_initialized() { return internal::is_initialized(); }
     log_level get_log_level() { return internal::get_log_level(); }
+    log_level get_log_level(log_output target) { return internal::get_log_level(target); }
 
     void debug(std::string_view message, std::string_view source, bool flush_)
     {

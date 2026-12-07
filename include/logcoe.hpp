@@ -18,6 +18,12 @@ namespace logcoe
         none
     };
 
+    enum class log_output
+    {
+        console,
+        file
+    };
+
     enum class error_reason
     {
         file_open_failure,
@@ -33,6 +39,7 @@ namespace logcoe
     void shutdown();
 
     void set_log_level(log_level level);
+    void set_log_level(log_level level, log_output target);
     void set_console_output(std::ostream &stream);
     [[nodiscard]] std::expected<void, error_reason> set_file_output(const std::string &filename);
     void disable_console_output();
@@ -40,7 +47,9 @@ namespace logcoe
     [[nodiscard]] std::expected<void, error_reason> set_time_format(const std::string &format);
 
     [[nodiscard]] bool is_initialized();
+    // The lower of the console and file levels
     [[nodiscard]] log_level get_log_level();
+    [[nodiscard]] log_level get_log_level(log_output target);
 
     void debug(std::string_view message, std::string_view source = "", bool flush_ = true);
     void info(std::string_view message, std::string_view source = "", bool flush_ = true);
