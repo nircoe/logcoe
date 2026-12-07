@@ -4,6 +4,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <ostream>
 #include <regex>
 #include <set>
@@ -405,6 +406,55 @@ TEST_F(LogcoeTests, PerOutputLevelState)
 
         EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::console), logcoe::log_level::none);
         EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::file), logcoe::log_level::none);
+    }
+}
+
+//==============================================================================
+//                        Internal Error Messages
+//==============================================================================
+
+TEST_F(LogcoeTests, InternalErrorLevel)
+{
+    const std::string bad_path = "nonexistent_dir/" + m_test_filename;
+    const std::string bad_format(300, 'x');
+
+    // Test 1: a console at warning still shows the setter errors
+    {
+        logcoe::initialize(logcoe::log_level::warning, "", false);
+        logcoe::set_console_output(m_test_stream);
+
+        EXPECT_FALSE(logcoe::set_file_output(bad_path).has_value());
+        EXPECT_FALSE(logcoe::set_time_format(bad_format).has_value());
+
+        EXPECT_NE(m_test_stream.str().find("[logcoe] ERROR: Failed to open log file"), std::string::npos);
+        EXPECT_NE(m_test_stream.str().find("[logcoe] ERROR: Invalid time format"), std::string::npos);
+
+        logcoe::shutdown();
+        m_test_stream.str("");
+    }
+
+    // Test 2: a console at warning still shows a file that initialize can't open
+    {
+        std::streambuf *cout_buf = std::cout.rdbuf(m_test_stream.rdbuf());
+        logcoe::initialize(logcoe::log_level::warning, "", true, true, ".");
+        logcoe::shutdown();
+        std::cout.rdbuf(cout_buf);
+
+        EXPECT_NE(m_test_stream.str().find("[logcoe] ERROR: Failed to open log file"), std::string::npos);
+
+        m_test_stream.str("");
+    }
+
+    // Test 3: a console at none shows none of them
+    {
+        std::streambuf *cout_buf = std::cout.rdbuf(m_test_stream.rdbuf());
+        logcoe::initialize(logcoe::log_level::none, "", true, true, ".");
+        EXPECT_FALSE(logcoe::set_file_output(bad_path).has_value());
+        EXPECT_FALSE(logcoe::set_time_format(bad_format).has_value());
+        logcoe::shutdown();
+        std::cout.rdbuf(cout_buf);
+
+        EXPECT_TRUE(m_test_stream.str().empty());
     }
 }
 

@@ -157,7 +157,8 @@ namespace
                 g_file_stream.open(g_filename);
                 if (!g_file_stream.is_open())
                 {
-                    write_to_outputs(std::format("[logcoe] ERROR: Failed to open log file: {}", g_filename));
+                    write_to_outputs(std::format("[logcoe] ERROR: Failed to open log file: {}", g_filename),
+                                     log_level::error);
                     g_use_file = false;
                 }
             }
@@ -240,7 +241,8 @@ namespace
             g_file_stream.open(g_filename);
             if (!g_file_stream.is_open())
             {
-                write_to_outputs(std::format("[logcoe] ERROR: Failed to open log file: {}", g_filename));
+                write_to_outputs(std::format("[logcoe] ERROR: Failed to open log file: {}", g_filename),
+                                 log_level::error);
                 g_use_file = false;
                 return std::unexpected(logcoe::error_reason::file_open_failure);
             }
@@ -291,8 +293,10 @@ namespace
             std::size_t result = std::strftime(buffer, sizeof(buffer), format_.c_str(), &tm_now);
             if (result == 0)
             {
-                write_to_outputs(std::format(
-                    "[logcoe] ERROR: Invalid time format provided: \"{}\". Keeping the current format", format_));
+                write_to_outputs(
+                    std::format("[logcoe] ERROR: Invalid time format provided: \"{}\". Keeping the current format",
+                                format_),
+                    log_level::error);
                 return std::unexpected(logcoe::error_reason::invalid_time_format);
             }
 

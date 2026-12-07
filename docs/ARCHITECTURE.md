@@ -262,6 +262,7 @@ info(message)  (the Logging Process above)
   is invalid
 - Not initialized: `set_file_output` and `set_time_format` do nothing and return
   `error_reason::not_initialized`
+- `[logcoe] ERROR` messages are logged at `error`, other `[logcoe]` messages at `info`
 
 ### Exception Safety
 - The API reports failures through return values and does not throw by design
