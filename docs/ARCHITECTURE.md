@@ -191,9 +191,10 @@ Six stubs return a fixed value because there is no state left to report:
 - `get_log_level()` and `get_log_level(target)` return `log_level::none`
 - `set_file_output()` and `set_time_format()` return success, and no file is ever created
 
-A stripped build never sends a caller down an error path. Code guarded by `is_enabled` or `is_initialized` does not
-run. The guard is the bare `NDEBUG` macro, not the "Release" build type, so `RelWithDebInfo` and `MinSizeRel` are
-stripped too, since CMake defines `NDEBUG` for them.
+In a stripped build the `std::expected` setters always return success. `is_initialized()` and `is_enabled()` return
+`false`, so code inside `if (is_enabled(level))` does not run, and code inside `if (!is_initialized())` does. The
+guard is the bare `NDEBUG` macro, not the "Release" build type, so `RelWithDebInfo` and `MinSizeRel` are stripped too,
+since CMake defines `NDEBUG` for them.
 
 ## Memory Management
 
