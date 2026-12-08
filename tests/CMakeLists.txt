@@ -1,5 +1,3 @@
-logcoe_ignore_external_warnings(testcoe)
-
 add_executable(logcoe_tests
     main.cpp
     logcoe_tests.cpp

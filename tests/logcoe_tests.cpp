@@ -410,6 +410,72 @@ TEST_F(LogcoeTests, PerOutputLevelState)
 }
 
 //==============================================================================
+//                        Is Enabled
+//==============================================================================
+
+TEST_F(LogcoeTests, IsEnabled)
+{
+    // Test 1: false before initialize and after shutdown
+    {
+        EXPECT_FALSE(logcoe::is_enabled(logcoe::log_level::error));
+
+        logcoe::initialize();
+        logcoe::shutdown();
+
+        EXPECT_FALSE(logcoe::is_enabled(logcoe::log_level::error));
+    }
+
+    // Test 2: false below the log level, true at and above it
+    {
+        logcoe::initialize(logcoe::log_level::warning);
+
+        EXPECT_FALSE(logcoe::is_enabled(logcoe::log_level::debug));
+        EXPECT_FALSE(logcoe::is_enabled(logcoe::log_level::info));
+        EXPECT_TRUE(logcoe::is_enabled(logcoe::log_level::warning));
+        EXPECT_TRUE(logcoe::is_enabled(logcoe::log_level::error));
+    }
+
+    // Test 3: false for none, also when the output levels are none
+    {
+        EXPECT_FALSE(logcoe::is_enabled(logcoe::log_level::none));
+
+        logcoe::set_log_level(logcoe::log_level::none);
+
+        EXPECT_FALSE(logcoe::is_enabled(logcoe::log_level::none));
+        EXPECT_FALSE(logcoe::is_enabled(logcoe::log_level::error));
+    }
+
+    // Test 4: true when only one of two outputs accepts the level
+    {
+        EXPECT_TRUE(logcoe::set_file_output(m_test_filename).has_value());
+        logcoe::set_log_level(logcoe::log_level::error, logcoe::log_output::console);
+        logcoe::set_log_level(logcoe::log_level::info, logcoe::log_output::file);
+
+        EXPECT_TRUE(logcoe::is_enabled(logcoe::log_level::info));
+
+        logcoe::set_log_level(logcoe::log_level::info, logcoe::log_output::console);
+        logcoe::set_log_level(logcoe::log_level::error, logcoe::log_output::file);
+
+        EXPECT_TRUE(logcoe::is_enabled(logcoe::log_level::info));
+    }
+
+    // Test 5: the level of a disabled output doesn't count
+    {
+        logcoe::disable_console_output();
+
+        EXPECT_FALSE(logcoe::is_enabled(logcoe::log_level::info));
+        EXPECT_TRUE(logcoe::is_enabled(logcoe::log_level::error));
+    }
+
+    // Test 6: false with both outputs disabled
+    {
+        logcoe::disable_file_output();
+
+        EXPECT_FALSE(logcoe::is_enabled(logcoe::log_level::error));
+    }
+}
+
+//==============================================================================
 //                        Internal Error Messages
 //==============================================================================
 
@@ -600,6 +666,19 @@ TEST_F(LogcoeTests, FormattedLogging)
         logcoe::warningf("{}", counted_value{});
         logcoe::errorf("{}", counted_value{});
         EXPECT_EQ(g_format_count, 2);
+    }
+
+    // Test 4: the level of a disabled console doesn't trigger formatting
+    {
+        EXPECT_TRUE(logcoe::set_file_output(m_test_filename).has_value());
+        logcoe::set_log_level(logcoe::log_level::debug, logcoe::log_output::console);
+        logcoe::set_log_level(logcoe::log_level::error, logcoe::log_output::file);
+        logcoe::disable_console_output();
+        g_format_count = 0;
+
+        logcoe::infof("{}", counted_value{});
+
+        EXPECT_EQ(g_format_count, 0);
     }
 }
 
