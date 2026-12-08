@@ -71,6 +71,11 @@ TEST_F(LogcoeStripTests, InitializeAndStateQueries)
         EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::console), logcoe::log_level::none);
         EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::file), logcoe::log_level::none);
     }
+
+    // Test 5: no level is enabled
+    {
+        EXPECT_FALSE(logcoe::is_enabled(logcoe::log_level::error));
+    }
 }
 
 //==============================================================================

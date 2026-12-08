@@ -50,6 +50,8 @@ namespace logcoe
     // The lower of the console and file levels
     [[nodiscard]] log_level get_log_level();
     [[nodiscard]] log_level get_log_level(log_output target);
+    // True if at least one enabled output accepts the level
+    [[nodiscard]] bool is_enabled(log_level level);
 
     void debug(std::string_view message, std::string_view source = "", bool flush_ = true);
     void info(std::string_view message, std::string_view source = "", bool flush_ = true);
@@ -59,25 +61,25 @@ namespace logcoe
 
     template <typename... args_t> void debugf(std::format_string<args_t...> fmt, args_t &&...args)
     {
-        if (get_log_level() > log_level::debug) return;
+        if (!is_enabled(log_level::debug)) return;
         debug(std::format(fmt, std::forward<args_t>(args)...));
     }
 
     template <typename... args_t> void infof(std::format_string<args_t...> fmt, args_t &&...args)
     {
-        if (get_log_level() > log_level::info) return;
+        if (!is_enabled(log_level::info)) return;
         info(std::format(fmt, std::forward<args_t>(args)...));
     }
 
     template <typename... args_t> void warningf(std::format_string<args_t...> fmt, args_t &&...args)
     {
-        if (get_log_level() > log_level::warning) return;
+        if (!is_enabled(log_level::warning)) return;
         warning(std::format(fmt, std::forward<args_t>(args)...));
     }
 
     template <typename... args_t> void errorf(std::format_string<args_t...> fmt, args_t &&...args)
     {
-        if (get_log_level() > log_level::error) return;
+        if (!is_enabled(log_level::error)) return;
         error(std::format(fmt, std::forward<args_t>(args)...));
     }
 

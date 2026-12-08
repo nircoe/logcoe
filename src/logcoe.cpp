@@ -77,19 +77,23 @@ namespace
             return "NONE";
         }
 
+        bool console_accepts(log_level level) { return g_use_console && g_console_stream && level >= g_console_level; }
+
+        bool file_accepts(log_level level) { return g_use_file && level >= g_file_level; }
+
         void write_to_outputs(const std::string &formatted_message,
                               log_level level = log_level::info,
                               bool flush_ = true)
         {
             if (g_init_counter == 0) return;
 
-            if (g_use_console && g_console_stream && level >= g_console_level)
+            if (console_accepts(level))
             {
                 *g_console_stream << formatted_message << '\n';
                 if (flush_) g_console_stream->flush();
             }
 
-            if (g_use_file && level >= g_file_level)
+            if (file_accepts(level))
             {
                 g_file_stream << formatted_message << '\n';
                 if (flush_) g_file_stream.flush();
@@ -326,6 +330,13 @@ namespace
             return target == log_output::console ? g_console_level : g_file_level;
         }
 
+        bool is_enabled(log_level level)
+        {
+            std::scoped_lock lock(g_mutex);
+
+            return g_init_counter > 0 && level != log_level::none && (console_accepts(level) || file_accepts(level));
+        }
+
         void debug(std::string_view message, std::string_view source, bool flush_)
         {
             log(log_level::debug, message, source, flush_);
@@ -368,6 +379,7 @@ namespace logcoe
     bool is_initialized() { return false; }
     log_level get_log_level() { return log_level::none; }
     log_level get_log_level(log_output) { return log_level::none; }
+    bool is_enabled(log_level) { return false; }
 
     void debug(std::string_view, std::string_view, bool) { }
     void info(std::string_view, std::string_view, bool) { }
@@ -403,6 +415,7 @@ namespace logcoe
     bool is_initialized() { return internal::is_initialized(); }
     log_level get_log_level() { return internal::get_log_level(); }
     log_level get_log_level(log_output target) { return internal::get_log_level(target); }
+    bool is_enabled(log_level level) { return internal::is_enabled(level); }
 
     void debug(std::string_view message, std::string_view source, bool flush_)
     {

@@ -120,12 +120,20 @@ All functions are declared in `include/logcoe.hpp`, with their default arguments
   A message logged with `flush==false` may stay in the stream buffer until the next `logcoe::flush()` or `shutdown()`.
   `logcoe::flush()` flushes the console and file outputs.
 - `debugf`, `infof`, `warningf` and `errorf` take a `std::format` string and arguments. `std::format_string` checks
-  the format string at compile time, so a bad one does not build. A message below both levels is not formatted.
+  the format string at compile time, so a bad one does not build.
+  A message that no enabled output accepts is not formatted, including before `initialize`.
   They use the default source and `flush==true`. To pass a `source` or `flush`, format the message yourself and call
   the plain function. A `std::formatter` that throws propagates out of the call.
+- `is_enabled(level)` returns `true` if the library is initialized and at least one enabled output accepts the level.
+  It is `false` for `log_level::none`. The `*f` functions skip formatting but still evaluate their arguments,
+  so use it to skip building expensive ones:
+  ```cpp
+  if (logcoe::is_enabled(logcoe::log_level::debug))
+      logcoe::debug(dump_state(), "NetworkModule");
+  ```
 - The public header includes `<format>`.
 - `set_file_output` and `set_time_format` return `std::expected<void, logcoe::error_reason>`.
-- `set_file_output`, `set_time_format`, `is_initialized` and `get_log_level` are `[[nodiscard]]`.
+- `set_file_output`, `set_time_format`, `is_initialized`, `get_log_level` and `is_enabled` are `[[nodiscard]]`.
 - `error_reason` is `file_open_failure`, `invalid_time_format` or `not_initialized`.
   Both functions return `not_initialized` when called before `initialize`.
 - Time formats use `strftime` syntax.
@@ -158,8 +166,8 @@ Defining `NDEBUG` (for example `-DCMAKE_BUILD_TYPE=Release`) replaces every func
 compile time. Call sites compile unchanged, but nothing is logged, formatted or written to a file:
 
 - `initialize`, `debug`/`info`/`warning`/`error`, `flush`, `shutdown` and the other setters do nothing.
-  `debugf`/`infof`/`warningf`/`errorf` return early because `get_log_level()` is `none`, so they do not format.
-- `is_initialized()` returns `false`.
+  `debugf`/`infof`/`warningf`/`errorf` return early because `is_enabled` returns `false`, so they do not format.
+- `is_initialized()` and `is_enabled(level)` return `false`.
 - `get_log_level()` and `get_log_level(target)` return `log_level::none`.
 - `set_file_output(...)` returns success and never creates a file.
 - `set_time_format(...)` returns success.

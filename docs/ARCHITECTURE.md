@@ -186,13 +186,15 @@ Under `NDEBUG`, the whole anonymous-namespace implementation is compiled out wit
 build carries none of its code or state. The public `logcoe::` functions in `src/logcoe.cpp` switch to a separate
 `#ifdef NDEBUG` branch of no-op stubs, so call sites compile unchanged.
 
-Five stubs return a fixed value because there is no state left to report:
-- `is_initialized()` returns `false`
+Six stubs return a fixed value because there is no state left to report:
+- `is_initialized()` and `is_enabled(level)` return `false`
 - `get_log_level()` and `get_log_level(target)` return `log_level::none`
 - `set_file_output()` and `set_time_format()` return success, and no file is ever created
 
-A stripped build never changes a caller's control flow. The guard is the bare `NDEBUG` macro, not the "Release"
-build type, so `RelWithDebInfo` and `MinSizeRel` are stripped too, since CMake defines `NDEBUG` for them.
+In a stripped build the `std::expected` setters always return success. `is_initialized()` and `is_enabled()` return
+`false`, so code inside `if (is_enabled(level))` does not run, and code inside `if (!is_initialized())` does. The
+guard is the bare `NDEBUG` macro, not the "Release" build type, so `RelWithDebInfo` and `MinSizeRel` are stripped too,
+since CMake defines `NDEBUG` for them.
 
 ## Memory Management
 
@@ -212,18 +214,19 @@ debug (0) < info (1) < warning (2) < error (3) < none (4)
 ```
 
 ```cpp
-if (g_use_console && g_console_stream && level >= g_console_level)  // console
-if (g_use_file && level >= g_file_level)                             // file
+bool console_accepts(log_level level) { return g_use_console && g_console_stream && level >= g_console_level; }
+bool file_accepts(log_level level) { return g_use_file && level >= g_file_level; }
 ```
 
 - Console and file each have their own level, compared by enum order
-- The checks are in `write_to_outputs()`, after the message is formatted. Each output drops what is below its level
+- `write_to_outputs()` and `is_enabled` share these two checks
+- `write_to_outputs()` runs them after the message is formatted. Each output drops what is below its level
 
 ### Format-style Calls
 ```
 infof(fmt, args...)  (header template)
     ↓
-get_log_level() > info?  yes: return, std::format is skipped
+!is_enabled(log_level::info)?  yes: return, std::format is skipped
     ↓
 std::format(fmt, args...)
     ↓
@@ -232,12 +235,12 @@ info(message)  (the Logging Process above)
 
 - `debugf`, `infof`, `warningf` and `errorf` are templates in `logcoe.hpp`, so the format string is checked at
   compile time through `std::format_string`
-- `get_log_level()` is the lower of the two levels. A disabled output's level still counts, so a message can be
-  formatted and then dropped
-- `get_log_level()` and the plain-string function each lock `g_mutex`, one after the other, never nested
+- `is_enabled` is `true` only after `initialize`, when an enabled output accepts the level
+- `is_enabled` and the plain-string function each lock `g_mutex`, one after the other, never nested
 - `std::format` runs in the caller's thread outside `g_mutex`. A user `std::formatter` that throws propagates out of
   the call, the only way the API can throw
-- The level can change between the two locks. A message can then be formatted and still filtered in `write_to_outputs()`
+- The levels or outputs can change between the two locks. A message can then be formatted and still filtered in
+  `write_to_outputs()`
 
 ## Message Formatting
 

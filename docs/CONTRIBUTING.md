@@ -51,7 +51,7 @@ logcoe/
 ├── cmake/
 │   ├── logcoe_config.cmake             # Includes the other cmake files
 │   ├── testcoe.cmake                   # Fetches testcoe from source
-│   └── utils.cmake                     # Warning flags, MinGW static runtime, testcoe warning suppression
+│   └── utils.cmake                     # Warning flags, MinGW static runtime
 ├── include/
 │   └── logcoe.hpp                      # Public API header
 ├── src/
@@ -104,7 +104,7 @@ CI does not run sanitizers or benchmarks.
 
 ### Pull Request Process
 
-PRs target `main` and are squash-merged. The CI jobs above run on every PR.
+PRs target `main` and are squash-merged.
 
 ### Commit Messages
 - PR title: `[Category]: <title>`
