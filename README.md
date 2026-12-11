@@ -11,10 +11,10 @@ Thread-safe C++ logging library with console and file output and a configurable 
 logcoe is a small thread-safe C++ logging library. It writes to the console, to a file or to both:
 
 ```
-[06/07/2025__14:30:25] [INFO]: Application started successfully
-[06/07/2025__14:30:25] [DEBUG] [NetworkManager]: Connecting to server 192.168.1.100
-[06/07/2025__14:30:26] [WARNING] [Database]: Connection timeout, retrying...
-[06/07/2025__14:30:27] [ERROR] [FileSystem]: Failed to open configuration file
+[06/07/2025__14:30:25] [INFO] [server]: Application started successfully
+[06/07/2025__14:30:25] [DEBUG] [server]: Connecting to server 192.168.1.100
+[06/07/2025__14:30:26] [WARNING] [server]: Connection timeout, retrying...
+[06/07/2025__14:30:27] [ERROR] [server]: Failed to open configuration file
 ```
 
 ## Dependencies
@@ -52,9 +52,9 @@ int main()
     logcoe::initialize(logcoe::log_level::info, std::string{}, true, false);
 
     logcoe::info("Application started");
-    logcoe::infof("Loaded {} files in {} ms", 12, 340);
+    logcoe::info("Loaded {} files in {} ms", 12, 340);
     logcoe::warning("This is a warning message");
-    logcoe::error("Critical error occurred", "ErrorHandler");
+    logcoe::error("Critical error occurred");
 
     logcoe::shutdown();
     return 0;
@@ -77,9 +77,8 @@ int main()
     if (!logcoe::set_time_format("%H:%M:%S"))
         return 1;
 
-    // Log with source information
-    logcoe::debug("Debugging network connection", "NetworkModule");
-    logcoe::info("User logged in successfully", "AuthSystem");
+    logcoe::debug("Debugging network connection");
+    logcoe::info("User {} logged in", 42);
 
     // Redirect console to custom stream
     std::ofstream custom_log("custom.log");
@@ -116,20 +115,20 @@ All functions are declared in `include/logcoe.hpp`, with their default arguments
 - Console and file each have a level. `initialize` and `set_log_level(level)` set both,
   `set_log_level(level, target)` sets one. `get_log_level(target)` returns that output's level,
   `get_log_level()` the lower of the two.
-- The logging functions take an optional `source` and a `flush` flag (default `true`).
-  A message logged with `flush==false` may stay in the stream buffer until the next `logcoe::flush()` or `shutdown()`.
-  `logcoe::flush()` flushes the console and file outputs.
-- `debugf`, `infof`, `warningf` and `errorf` take a `std::format` string and arguments. `std::format_string` checks
-  the format string at compile time, so a bad one does not build.
-  A message that no enabled output accepts is not formatted, including before `initialize`.
-  They use the default source and `flush==true`. To pass a `source` or `flush`, format the message yourself and call
-  the plain function. A `std::formatter` that throws propagates out of the call.
+- `debug`, `info`, `warning` and `error` take either one message, or a `std::format` string and arguments.
+- A message passed alone is logged as is, braces included, and can be built at runtime.
+- A format string is checked at compile time. It must be a compile-time constant with at least one replacement field,
+  so `info("connected", "net")` does not build.
+- A format call that no enabled output accepts is not formatted, including before `initialize`.
+  A `std::formatter` that throws propagates out of the call.
+- The source tag is the `default_source` passed to `initialize`.
+- Every logged message is flushed right away.
 - `is_enabled(level)` returns `true` if the library is initialized and at least one enabled output accepts the level.
-  It is `false` for `log_level::none`. The `*f` functions skip formatting but still evaluate their arguments,
-  so use it to skip building expensive ones:
+  It is `false` for `log_level::none`. A filtered format call still evaluates its arguments,
+  so use `is_enabled` to skip building expensive ones:
   ```cpp
   if (logcoe::is_enabled(logcoe::log_level::debug))
-      logcoe::debug(dump_state(), "NetworkModule");
+      logcoe::debug(dump_state());
   ```
 - The public header includes `<format>`.
 - `set_file_output` and `set_time_format` return `std::expected<void, logcoe::error_reason>`.
@@ -165,8 +164,8 @@ see [Architecture](docs/ARCHITECTURE.md).
 Defining `NDEBUG` (for example `-DCMAKE_BUILD_TYPE=Release`) replaces every function with a no-op stub at
 compile time. Call sites compile unchanged, but nothing is logged, formatted or written to a file:
 
-- `initialize`, `debug`/`info`/`warning`/`error`, `flush`, `shutdown` and the other setters do nothing.
-  `debugf`/`infof`/`warningf`/`errorf` return early because `is_enabled` returns `false`, so they do not format.
+- `initialize`, `debug`/`info`/`warning`/`error`, `shutdown` and the other setters do nothing.
+  Format calls return early because `is_enabled` returns `false`, so they do not format.
 - `is_initialized()` and `is_enabled(level)` return `false`.
 - `get_log_level()` and `get_log_level(target)` return `log_level::none`.
 - `set_file_output(...)` returns success and never creates a file.
