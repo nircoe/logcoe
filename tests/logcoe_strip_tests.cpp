@@ -103,14 +103,14 @@ TEST_F(LogcoeStripTests, ConsoleOutput)
         EXPECT_TRUE(m_test_stream.str().empty());
     }
 
-    // Test 3: f functions write nothing and skip std::format
+    // Test 3: format calls write nothing and skip std::format
     {
         g_format_count = 0;
 
-        logcoe::debugf("{}", counted_value{});
-        logcoe::infof("{}", counted_value{});
-        logcoe::warningf("{}", counted_value{});
-        logcoe::errorf("{}", counted_value{});
+        logcoe::debug("{}", counted_value{});
+        logcoe::info("{}", counted_value{});
+        logcoe::warning("{}", counted_value{});
+        logcoe::error("{}", counted_value{});
 
         EXPECT_TRUE(m_test_stream.str().empty());
         EXPECT_EQ(g_format_count, 0);
@@ -120,8 +120,8 @@ TEST_F(LogcoeStripTests, ConsoleOutput)
     {
         const std::string text = "text";
 
-        logcoe::info(std::string_view(text), std::string_view("source"));
-        logcoe::error(text, text);
+        logcoe::info(std::string_view(text));
+        logcoe::error(text);
 
         EXPECT_TRUE(m_test_stream.str().empty());
     }
@@ -180,17 +180,12 @@ TEST_F(LogcoeStripTests, TimeFormat)
 
 TEST_F(LogcoeStripTests, Lifecycle)
 {
-    // Test 1: flush doesn't throw
-    {
-        EXPECT_NO_THROW(logcoe::flush());
-    }
-
-    // Test 2: shutdown without initialize doesn't throw
+    // Test 1: shutdown without initialize doesn't throw
     {
         EXPECT_NO_THROW(logcoe::shutdown());
     }
 
-    // Test 3: initialize with file output creates no file
+    // Test 2: initialize with file output creates no file
     {
         logcoe::initialize();
         logcoe::shutdown();
