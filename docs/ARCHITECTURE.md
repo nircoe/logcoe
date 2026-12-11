@@ -237,8 +237,10 @@ info(message)  (the Logging Process above)
 
 - The `debug`, `info`, `warning` and `error` overloads that take arguments are templates in `logcoe.hpp`
 - Their first parameter is `internal::checked_format`. It holds a `std::format_string`, which checks the format string
-  at compile time, and it also rejects a string with no replacement field. Without that, `info("msg", "source")`
+  at compile time, and it also rejects a string that leaves an argument unused. Without that, `info("msg", "source")`
   would compile and drop `"source"`
+- A `checked_format` can also be built from a `std::format_string`, which is not checked again. That lets a wrapper
+  forward its own format string
 - `is_enabled` is `true` only after `initialize`, when an enabled output accepts the level
 - `is_enabled` and the plain-string function each lock `g_mutex`, one after the other, never nested
 - `std::format` runs in the caller's thread outside `g_mutex`. A user `std::formatter` that throws propagates out of

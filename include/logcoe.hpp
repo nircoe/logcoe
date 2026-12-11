@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <concepts>
 #include <cstddef>
 #include <expected>
@@ -64,9 +65,58 @@ namespace logcoe
     namespace internal
     {
         // Not constexpr, so reaching it fails the build and names the reason
-        void format_string_has_no_replacement_field();
+        void format_string_leaves_an_argument_unused();
 
-        // Without this check, calls like info("msg", "source") would compile and drop the extra arguments
+        // Counts {}, {N} and {:spec} fields (also the nested ones in a spec) and checks each argument is named.
+        // std::format_string has already validated the text, so the ids are in range
+        template <std::size_t arg_count> constexpr bool uses_every_argument(std::string_view text)
+        {
+            std::array<bool, arg_count> used{};
+            std::size_t next_auto = 0;
+            std::size_t i = 0;
+
+            auto mark_argument = [&]
+            {
+                std::size_t id = next_auto;
+                if (text[i] >= '0' && text[i] <= '9')
+                {
+                    id = 0;
+                    for (; text[i] >= '0' && text[i] <= '9'; ++i)
+                        id = id * 10 + static_cast<std::size_t>(text[i] - '0');
+                }
+                else
+                    ++next_auto;
+                used[id] = true;
+            };
+
+            while (i < text.size())
+            {
+                if (text[i++] != '{') continue;
+                if (text[i] == '{')
+                {
+                    ++i;
+                    continue;
+                }
+
+                mark_argument();
+                if (text[i] == ':')
+                {
+                    for (++i; text[i] != '}'; ++i)
+                        if (text[i] == '{')
+                        {
+                            ++i;
+                            mark_argument();
+                        }
+                }
+                ++i;
+            }
+
+            for (const bool is_used : used)
+                if (!is_used) return false;
+            return true;
+        }
+
+        // Without this check, calls like info("msg {}", "source") would compile and drop the extra arguments
         template <typename... args_t> struct checked_format
         {
             std::format_string<args_t...> value;
@@ -75,15 +125,12 @@ namespace logcoe
                 requires std::convertible_to<const string_t &, std::string_view>
             consteval checked_format(const string_t &fmt) : value(fmt)
             {
-                const std::string_view text = fmt;
-                for (std::size_t i = 0; i < text.size(); ++i)
-                {
-                    if (text[i] != '{') continue;
-                    if (i + 1 == text.size() || text[i + 1] != '{') return;
-                    ++i;
-                }
-                format_string_has_no_replacement_field();
+                if (!uses_every_argument<sizeof...(args_t)>(std::string_view(fmt)))
+                    format_string_leaves_an_argument_unused();
             }
+
+            // Already checked by the caller, for wrappers that forward their own std::format_string
+            checked_format(std::format_string<args_t...> fmt) : value(fmt) { }
         };
     } // namespace internal
 

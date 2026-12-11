@@ -3,6 +3,7 @@
 #include <support/counted_value.hpp>
 #include <chrono>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iostream>
 #include <ostream>
@@ -13,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 
 using namespace test_utils;
 
@@ -38,6 +40,11 @@ namespace
             return 0;
         }
     };
+
+    template <typename... args_t> void forward_info(std::format_string<args_t...> fmt, args_t &&...args)
+    {
+        logcoe::info(fmt, std::forward<args_t>(args)...);
+    }
 
 } // namespace
 
@@ -694,6 +701,42 @@ TEST_F(LogcoeTests, FormattedLogging)
         logcoe::info("{}", counted_value{});
 
         EXPECT_EQ(g_format_count, 0);
+    }
+
+    // Test 5: every argument must be named, in any field form
+    {
+        logcoe::shutdown();
+        m_test_stream.str("");
+        logcoe::initialize();
+        logcoe::set_console_output(m_test_stream);
+
+        static_assert(logcoe::internal::uses_every_argument<1>("x {}"));
+        static_assert(logcoe::internal::uses_every_argument<2>("{1} {0}"));
+        static_assert(logcoe::internal::uses_every_argument<2>("{:>{}}"));
+        static_assert(logcoe::internal::uses_every_argument<1>("{{}} {:x}"));
+        static_assert(!logcoe::internal::uses_every_argument<1>("no field"));
+        static_assert(!logcoe::internal::uses_every_argument<1>("{{}}"));
+        static_assert(!logcoe::internal::uses_every_argument<2>("x {}"));
+        static_assert(!logcoe::internal::uses_every_argument<2>("{1} {1}"));
+        static_assert(!logcoe::internal::uses_every_argument<3>("{:>{}}"));
+
+        logcoe::info("{1} {0}", "a", "b");
+        logcoe::info("{:>{}}|", 7, 4);
+        logcoe::info("{{}} {}", 5);
+
+        std::string output = m_test_stream.str();
+        EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::info, "b a"));
+        EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::info, "   7\\|"));
+        EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::info, "\\{\\} 5"));
+    }
+
+    // Test 6: a wrapper can forward its own std::format_string
+    {
+        m_test_stream.str("");
+
+        forward_info("x = {}, y = {}", 1, "two");
+
+        EXPECT_TRUE(matches_log_pattern(m_test_stream.str(), logcoe::log_level::info, "x = 1, y = two"));
     }
 }
 

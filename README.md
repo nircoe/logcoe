@@ -117,8 +117,8 @@ All functions are declared in `include/logcoe.hpp`, with their default arguments
   `get_log_level()` the lower of the two.
 - `debug`, `info`, `warning` and `error` take either one message, or a `std::format` string and arguments.
 - A message passed alone is logged as is, braces included, and can be built at runtime.
-- A format string is checked at compile time. It must be a compile-time constant with at least one replacement field,
-  so `info("connected", "net")` does not build.
+- A format string is checked at compile time. It must be a compile-time constant that uses every argument,
+  so `info("connected", "net")` does not build. A wrapper can forward its own `std::format_string` parameter.
 - A format call that no enabled output accepts is not formatted, including before `initialize`.
   A `std::formatter` that throws propagates out of the call.
 - The source tag is the `default_source` passed to `initialize`.
