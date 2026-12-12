@@ -92,7 +92,7 @@ It covers `src/` and `include/` only. It reports numbers and never fails on a lo
 - The job summary has a per-file table of line, function and branch coverage.
 - The full HTML report is one file with per-line detail and opens in the browser.
 - On PRs from this repo, a comment shows the totals and links the report. It updates in place on each push.
-  PRs from forks get no comment, their token is read-only.
+  PRs from forks and from Dependabot get no comment, their token is read-only.
 
 Check that the lines you add or change are covered by your tests, or say why not in the PR.
 
