@@ -129,7 +129,9 @@ jobs:
             gcovr --root . --object-directory build \
                 --filter 'src/' --filter 'include/' --exclude-throw-branches \
                 --markdown coverage.md --markdown-summary summary.md \
-                --html-details coverage.html --html-single-page
+                --markdown-title "logcoe Code Coverage Report" \
+                --html-details coverage.html --html-single-page \
+                --html-title "logcoe Code Coverage Report"
             cat coverage.md >> "$GITHUB_STEP_SUMMARY"
           shell: bash
 
