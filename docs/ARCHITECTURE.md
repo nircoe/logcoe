@@ -3,7 +3,7 @@
 ## Overview
 
 logcoe is a thread-safe logging library. The public API is a set of free functions. The implementation is free
-functions and static state inside an anonymous namespace, so no implementation types are exposed.
+functions and static state inside an anonymous namespace, so the header exposes none of them.
 
 ## Component Architecture
 
@@ -38,9 +38,10 @@ functions and static state inside an anonymous namespace, so no implementation t
 ### Public API Layer
 - File: `include/logcoe.hpp`
 - Purpose: the interface client code calls
-- Function-based API, no implementation types exposed
+- Function-based API. The one type in `logcoe::internal`, `checked_format`, checks format strings
 - Single public header
-- Every function forwards to the anonymous-namespace implementation
+- Format calls are header templates, see [Format-style Calls](#format-style-calls)
+- The other functions forward to the anonymous-namespace implementation
 
 ### Internal Implementation (Anonymous Namespace)
 - File: `src/logcoe.cpp` (anonymous namespace)
@@ -117,7 +118,7 @@ Write to console (if enabled and the level passes)
     ↓
 Write to file (if enabled and the level passes)
     ↓
-Flush streams (if requested)
+Flush each stream written to
     ↓
 Release mutex lock
 ```
@@ -140,7 +141,8 @@ Release mutex lock
 ## Thread Safety Implementation
 
 - Single global mutex: `std::mutex g_mutex`
-- Lock scope: every public API call holds the lock for its entire duration
+- Lock scope: every compiled function holds the lock for its entire duration. A format call that is not filtered
+  locks twice, see [Format-style Calls](#format-style-calls)
 
 ### Thread Safety Guarantees
 1. Configuration consistency: all threads see consistent logger state
@@ -224,7 +226,7 @@ bool file_accepts(log_level level) { return g_use_file && level >= g_file_level;
 
 ### Format-style Calls
 ```
-infof(fmt, args...)  (header template)
+info(fmt, args...)  (header template)
     ↓
 !is_enabled(log_level::info)?  yes: return, std::format is skipped
     ↓
@@ -233,8 +235,12 @@ std::format(fmt, args...)
 info(message)  (the Logging Process above)
 ```
 
-- `debugf`, `infof`, `warningf` and `errorf` are templates in `logcoe.hpp`, so the format string is checked at
-  compile time through `std::format_string`
+- The `debug`, `info`, `warning` and `error` overloads that take arguments are templates in `logcoe.hpp`
+- Their first parameter is `internal::checked_format`. It holds a `std::format_string`, which checks the format string
+  at compile time, and it also rejects a string that leaves an argument unused. Without that, `info("msg", "source")`
+  would compile and drop `"source"`
+- A `checked_format` can also be built from a `std::format_string`, which is not checked again. That lets a wrapper
+  forward its own format string
 - `is_enabled` is `true` only after `initialize`, when an enabled output accepts the level
 - `is_enabled` and the plain-string function each lock `g_mutex`, one after the other, never nested
 - `std::format` runs in the caller's thread outside `g_mutex`. A user `std::formatter` that throws propagates out of
@@ -251,7 +257,7 @@ info(message)  (the Logging Process above)
 
 - Timestamp: `strftime` format, configurable
 - Level: string form of `log_level`
-- Source: optional component identifier, falls back to the default source from `initialize`
+- Source: the default source from `initialize`, left out with its brackets when empty
 - Message: the text passed by the caller
 
 ## Error Handling
@@ -273,4 +279,6 @@ info(message)  (the Logging Process above)
 
 ## Performance Characteristics
 
-- One global mutex serializes all calls, and formatting and I/O run under it
+- One global mutex serializes all calls. Building the log line and I/O run under it, the `std::format` of a
+  format call does not
+- Every logged message is flushed

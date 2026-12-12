@@ -3,6 +3,7 @@
 #include <support/counted_value.hpp>
 #include <chrono>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iostream>
 #include <ostream>
@@ -13,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 
 using namespace test_utils;
 
@@ -38,6 +40,11 @@ namespace
             return 0;
         }
     };
+
+    template <typename... args_t> void forward_info(std::format_string<args_t...> fmt, args_t &&...args)
+    {
+        logcoe::info(fmt, std::forward<args_t>(args)...);
+    }
 
 } // namespace
 
@@ -328,7 +335,7 @@ TEST_F(LogcoeTests, PerOutputFiltering)
         logcoe::shutdown();
     }
 
-    // Test 5: f functions format only what at least one output accepts
+    // Test 5: format calls format only what at least one output accepts
     {
         m_test_stream.str("");
         logcoe::initialize(logcoe::log_level::debug, "", true, true, m_test_filename);
@@ -337,10 +344,10 @@ TEST_F(LogcoeTests, PerOutputFiltering)
         logcoe::set_log_level(logcoe::log_level::warning, logcoe::log_output::file);
         g_format_count = 0;
 
-        logcoe::infof("info {}", counted_value{});
+        logcoe::info("info {}", counted_value{});
         EXPECT_EQ(g_format_count, 0);
 
-        logcoe::warningf("warning {}", counted_value{});
+        logcoe::warning("warning {}", counted_value{});
         EXPECT_EQ(g_format_count, 1);
 
         EXPECT_TRUE(m_test_stream.str().empty());
@@ -564,10 +571,10 @@ TEST_F(LogcoeTests, Console)
     // Test 3: source field appears in the message
     {
         m_test_stream.str("");
-        logcoe::initialize();
+        logcoe::initialize(logcoe::log_level::debug, "TestSource");
         logcoe::set_console_output(m_test_stream);
 
-        logcoe::info("Message with source", "TestSource");
+        logcoe::info("Message with source");
 
         std::string output = m_test_stream.str();
         EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::info, "Message with source", "TestSource"));
@@ -583,39 +590,54 @@ TEST_F(LogcoeTests, StringViewParameters)
     logcoe::initialize();
     logcoe::set_console_output(m_test_stream);
 
-    // Test 1: message and source are read by their length, not up to a null terminator
+    // Test 1: the message is read by its length, not up to a null terminator
     {
         const std::string buffer = "HelloWorld";
         const std::string_view view = buffer;
 
-        logcoe::info(view.substr(0, 5), view.substr(5));
+        logcoe::info(view.substr(0, 5));
 
-        EXPECT_TRUE(m_test_stream.str().ends_with("[World]: Hello\n"));
+        EXPECT_TRUE(m_test_stream.str().ends_with(": Hello\n"));
     }
 
     // Test 2: literal and std::string callers log the same text
     {
         m_test_stream.str("");
 
-        logcoe::warning("literal message", "literal_source");
-        logcoe::error(std::string("owned message"), std::string("owned_source"));
+        logcoe::warning("literal message");
+        logcoe::error(std::string("owned message"));
 
         std::string output = m_test_stream.str();
-        EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::warning, "literal message", "literal_source"));
-        EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::error, "owned message", "owned_source"));
+        EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::warning, "literal message"));
+        EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::error, "owned message"));
     }
 
-    // Test 3: an empty source view falls back to the default source
+    // Test 3: a view message gets the default source
     {
         logcoe::shutdown();
         m_test_stream.str("");
         logcoe::initialize(logcoe::log_level::debug, "DefaultSource");
         logcoe::set_console_output(m_test_stream);
 
-        logcoe::debug(std::string_view("view message"), std::string_view());
+        logcoe::debug(std::string_view("view message"));
 
         EXPECT_TRUE(
             matches_log_pattern(m_test_stream.str(), logcoe::log_level::debug, "view message", "DefaultSource"));
+    }
+
+    // Test 4: braces in a message with no arguments are logged as is
+    {
+        m_test_stream.str("");
+        const std::string runtime_message = "runtime {} {0} }{";
+
+        logcoe::info("{}");
+        logcoe::info("{{}}");
+        logcoe::info(runtime_message);
+
+        const std::string output = m_test_stream.str();
+        EXPECT_NE(output.find(": {}\n"), std::string::npos);
+        EXPECT_NE(output.find(": {{}}\n"), std::string::npos);
+        EXPECT_NE(output.find(": " + runtime_message + "\n"), std::string::npos);
     }
 }
 
@@ -628,12 +650,12 @@ TEST_F(LogcoeTests, FormattedLogging)
     logcoe::initialize();
     logcoe::set_console_output(m_test_stream);
 
-    // Test 1: each f function formats its arguments at its own level
+    // Test 1: format calls fill in their arguments at their own level
     {
-        logcoe::debugf("x = {}", 1);
-        logcoe::infof("{} and {}", "a", 2.5);
-        logcoe::warningf("no arguments");
-        logcoe::errorf("{:>4}|", 7);
+        logcoe::debug("x = {}", 1);
+        logcoe::info("{} and {}", "a", 2.5);
+        logcoe::warning("no arguments");
+        logcoe::error("{:>4}|", 7);
 
         std::string output = m_test_stream.str();
         EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::debug, "x = 1"));
@@ -649,7 +671,7 @@ TEST_F(LogcoeTests, FormattedLogging)
         logcoe::initialize(logcoe::log_level::debug, "DefaultSource");
         logcoe::set_console_output(m_test_stream);
 
-        logcoe::infof("x = {}", 1);
+        logcoe::info("x = {}", 1);
 
         EXPECT_TRUE(matches_log_pattern(m_test_stream.str(), logcoe::log_level::info, "x = 1", "DefaultSource"));
     }
@@ -659,12 +681,12 @@ TEST_F(LogcoeTests, FormattedLogging)
         logcoe::set_log_level(logcoe::log_level::warning);
         g_format_count = 0;
 
-        logcoe::debugf("{}", counted_value{});
-        logcoe::infof("{}", counted_value{});
+        logcoe::debug("{}", counted_value{});
+        logcoe::info("{}", counted_value{});
         EXPECT_EQ(g_format_count, 0);
 
-        logcoe::warningf("{}", counted_value{});
-        logcoe::errorf("{}", counted_value{});
+        logcoe::warning("{}", counted_value{});
+        logcoe::error("{}", counted_value{});
         EXPECT_EQ(g_format_count, 2);
     }
 
@@ -676,9 +698,45 @@ TEST_F(LogcoeTests, FormattedLogging)
         logcoe::disable_console_output();
         g_format_count = 0;
 
-        logcoe::infof("{}", counted_value{});
+        logcoe::info("{}", counted_value{});
 
         EXPECT_EQ(g_format_count, 0);
+    }
+
+    // Test 5: every argument must be named, in any field form
+    {
+        logcoe::shutdown();
+        m_test_stream.str("");
+        logcoe::initialize();
+        logcoe::set_console_output(m_test_stream);
+
+        static_assert(logcoe::internal::uses_every_argument<1>("x {}"));
+        static_assert(logcoe::internal::uses_every_argument<2>("{1} {0}"));
+        static_assert(logcoe::internal::uses_every_argument<2>("{:>{}}"));
+        static_assert(logcoe::internal::uses_every_argument<1>("{{}} {:x}"));
+        static_assert(!logcoe::internal::uses_every_argument<1>("no field"));
+        static_assert(!logcoe::internal::uses_every_argument<1>("{{}}"));
+        static_assert(!logcoe::internal::uses_every_argument<2>("x {}"));
+        static_assert(!logcoe::internal::uses_every_argument<2>("{1} {1}"));
+        static_assert(!logcoe::internal::uses_every_argument<3>("{:>{}}"));
+
+        logcoe::info("{1} {0}", "a", "b");
+        logcoe::info("{:>{}}|", 7, 4);
+        logcoe::info("{{}} {}", 5);
+
+        std::string output = m_test_stream.str();
+        EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::info, "b a"));
+        EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::info, "   7\\|"));
+        EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::info, "\\{\\} 5"));
+    }
+
+    // Test 6: a wrapper can forward its own std::format_string
+    {
+        m_test_stream.str("");
+
+        forward_info("x = {}, y = {}", 1, "two");
+
+        EXPECT_TRUE(matches_log_pattern(m_test_stream.str(), logcoe::log_level::info, "x = 1, y = two"));
     }
 }
 
@@ -688,28 +746,7 @@ TEST_F(LogcoeTests, FormattedLogging)
 
 TEST_F(LogcoeTests, Flush)
 {
-    // Test 1: flush false does not flush the console
-    {
-        logcoe::initialize(logcoe::log_level::debug);
-        sync_counting_buf buf;
-        std::ostream stream(&buf);
-        logcoe::set_console_output(stream);
-        buf.reset();
-
-        logcoe::debug("m", "", false);
-        logcoe::info("m", "", false);
-        logcoe::warning("m", "", false);
-        logcoe::error("m", "", false);
-        EXPECT_EQ(buf.sync_count(), 0);
-
-        logcoe::flush();
-        EXPECT_EQ(buf.sync_count(), 1);
-
-        logcoe::disable_console_output();
-        logcoe::shutdown();
-    }
-
-    // Test 2: flush true flushes the console on every level
+    // Test 1: every level flushes the console once per call
     {
         logcoe::initialize(logcoe::log_level::debug);
         sync_counting_buf buf;
@@ -717,19 +754,19 @@ TEST_F(LogcoeTests, Flush)
         logcoe::set_console_output(stream);
 
         buf.reset();
-        logcoe::debug("m", "", true);
+        logcoe::debug("m");
         EXPECT_EQ(buf.sync_count(), 1);
 
         buf.reset();
-        logcoe::info("m", "", true);
+        logcoe::info("m");
         EXPECT_EQ(buf.sync_count(), 1);
 
         buf.reset();
-        logcoe::warning("m", "", true);
+        logcoe::warning("m");
         EXPECT_EQ(buf.sync_count(), 1);
 
         buf.reset();
-        logcoe::error("m", "", true);
+        logcoe::error("m");
         EXPECT_EQ(buf.sync_count(), 1);
 
         logcoe::disable_console_output();

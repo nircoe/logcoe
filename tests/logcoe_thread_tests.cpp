@@ -4,10 +4,10 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -95,8 +95,8 @@ TEST_F(LogcoeThreadTests, ConcurrentFileLogging)
 
             for (int j = 0; j < MESSAGES_PER_THREAD; j++)
             {
-                std::string message = "Message " + std::to_string(j);
-                logcoe::info(message, thread_name);
+                std::string message = thread_name + " Message " + std::to_string(j);
+                logcoe::info(message);
 
                 std::this_thread::sleep_for(std::chrono::microseconds(10));
             }
@@ -106,7 +106,6 @@ TEST_F(LogcoeThreadTests, ConcurrentFileLogging)
     for (auto &thread : threads)
         thread.join();
 
-    logcoe::flush();
     logcoe::shutdown();
 
     int expected_total = NUM_THREADS * MESSAGES_PER_THREAD;
@@ -147,8 +146,8 @@ TEST_F(LogcoeThreadTests, ConcurrentConsoleOutput)
 
             for (int j = 0; j < MESSAGES_PER_THREAD; j++)
             {
-                std::string message = "Message " + std::to_string(j);
-                logcoe::info(message, thread_name);
+                std::string message = thread_name + " Message " + std::to_string(j);
+                logcoe::info(message);
 
                 std::this_thread::sleep_for(std::chrono::microseconds(10));
             }
@@ -215,7 +214,7 @@ TEST_F(LogcoeThreadTests, ConcurrentLogLevelChange)
             }
 
             std::string level_name;
-            std::function<void(const std::string &, const std::string &, bool)> log_func;
+            void (*log_func)(std::string_view) = nullptr;
 
             switch (level)
             {
@@ -240,7 +239,7 @@ TEST_F(LogcoeThreadTests, ConcurrentLogLevelChange)
             for (int i = 0; i < 100; i++)
             {
                 std::string message = "Test " + std::to_string(i);
-                log_func(message, "", true);
+                log_func(message);
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
         });

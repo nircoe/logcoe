@@ -1,10 +1,14 @@
 #pragma once
 
+#include <array>
+#include <concepts>
+#include <cstddef>
 #include <expected>
 #include <format>
 #include <iosfwd>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 namespace logcoe
@@ -53,34 +57,113 @@ namespace logcoe
     // True if at least one enabled output accepts the level
     [[nodiscard]] bool is_enabled(log_level level);
 
-    void debug(std::string_view message, std::string_view source = "", bool flush_ = true);
-    void info(std::string_view message, std::string_view source = "", bool flush_ = true);
-    void warning(std::string_view message, std::string_view source = "", bool flush_ = true);
-    void error(std::string_view message, std::string_view source = "", bool flush_ = true);
-    void flush();
+    void debug(std::string_view message);
+    void info(std::string_view message);
+    void warning(std::string_view message);
+    void error(std::string_view message);
 
-    template <typename... args_t> void debugf(std::format_string<args_t...> fmt, args_t &&...args)
+    namespace internal
+    {
+        // Not constexpr, so reaching it fails the build and names the reason
+        void format_string_leaves_an_argument_unused();
+
+        // Counts {}, {N} and {:spec} fields (also the nested ones in a spec) and checks each argument is named.
+        // std::format_string has already validated the text, so the ids are in range
+        template <std::size_t arg_count> constexpr bool uses_every_argument(std::string_view text)
+        {
+            std::array<bool, arg_count> used{};
+            std::size_t next_auto = 0;
+            std::size_t i = 0;
+
+            auto mark_argument = [&]
+            {
+                std::size_t id = next_auto;
+                if (text[i] >= '0' && text[i] <= '9')
+                {
+                    id = 0;
+                    for (; text[i] >= '0' && text[i] <= '9'; ++i)
+                        id = id * 10 + static_cast<std::size_t>(text[i] - '0');
+                }
+                else
+                    ++next_auto;
+                used[id] = true;
+            };
+
+            while (i < text.size())
+            {
+                if (text[i++] != '{') continue;
+                if (text[i] == '{')
+                {
+                    ++i;
+                    continue;
+                }
+
+                mark_argument();
+                if (text[i] == ':')
+                {
+                    for (++i; text[i] != '}'; ++i)
+                        if (text[i] == '{')
+                        {
+                            ++i;
+                            mark_argument();
+                        }
+                }
+                ++i;
+            }
+
+            for (const bool is_used : used)
+                if (!is_used) return false;
+            return true;
+        }
+
+        // Without this check, calls like info("msg {}", "source") would compile and drop the extra arguments
+        template <typename... args_t> struct checked_format
+        {
+            std::format_string<args_t...> value;
+
+            template <typename string_t>
+                requires std::convertible_to<const string_t &, std::string_view>
+            consteval checked_format(const string_t &fmt) : value(fmt)
+            {
+                if (!uses_every_argument<sizeof...(args_t)>(std::string_view(fmt)))
+                    format_string_leaves_an_argument_unused();
+            }
+
+            // Already checked by the caller, for wrappers that forward their own std::format_string
+            checked_format(std::format_string<args_t...> fmt) : value(fmt) { }
+        };
+    } // namespace internal
+
+    template <typename... args_t>
+        requires(sizeof...(args_t) > 0)
+    void debug(internal::checked_format<std::type_identity_t<args_t>...> fmt, args_t &&...args)
     {
         if (!is_enabled(log_level::debug)) return;
-        debug(std::format(fmt, std::forward<args_t>(args)...));
+        debug(std::format(fmt.value, std::forward<args_t>(args)...));
     }
 
-    template <typename... args_t> void infof(std::format_string<args_t...> fmt, args_t &&...args)
+    template <typename... args_t>
+        requires(sizeof...(args_t) > 0)
+    void info(internal::checked_format<std::type_identity_t<args_t>...> fmt, args_t &&...args)
     {
         if (!is_enabled(log_level::info)) return;
-        info(std::format(fmt, std::forward<args_t>(args)...));
+        info(std::format(fmt.value, std::forward<args_t>(args)...));
     }
 
-    template <typename... args_t> void warningf(std::format_string<args_t...> fmt, args_t &&...args)
+    template <typename... args_t>
+        requires(sizeof...(args_t) > 0)
+    void warning(internal::checked_format<std::type_identity_t<args_t>...> fmt, args_t &&...args)
     {
         if (!is_enabled(log_level::warning)) return;
-        warning(std::format(fmt, std::forward<args_t>(args)...));
+        warning(std::format(fmt.value, std::forward<args_t>(args)...));
     }
 
-    template <typename... args_t> void errorf(std::format_string<args_t...> fmt, args_t &&...args)
+    template <typename... args_t>
+        requires(sizeof...(args_t) > 0)
+    void error(internal::checked_format<std::type_identity_t<args_t>...> fmt, args_t &&...args)
     {
         if (!is_enabled(log_level::error)) return;
-        error(std::format(fmt, std::forward<args_t>(args)...));
+        error(std::format(fmt.value, std::forward<args_t>(args)...));
     }
 
 } // namespace logcoe

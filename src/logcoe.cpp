@@ -81,22 +81,20 @@ namespace
 
         bool file_accepts(log_level level) { return g_use_file && level >= g_file_level; }
 
-        void write_to_outputs(const std::string &formatted_message,
-                              log_level level = log_level::info,
-                              bool flush_ = true)
+        void write_to_outputs(const std::string &formatted_message, log_level level = log_level::info)
         {
             if (g_init_counter == 0) return;
 
             if (console_accepts(level))
             {
                 *g_console_stream << formatted_message << '\n';
-                if (flush_) g_console_stream->flush();
+                g_console_stream->flush();
             }
 
             if (file_accepts(level))
             {
                 g_file_stream << formatted_message << '\n';
-                if (flush_) g_file_stream.flush();
+                g_file_stream.flush();
             }
         }
 
@@ -106,22 +104,20 @@ namespace
             if (g_use_file && g_file_stream.is_open()) g_file_stream.flush();
         }
 
-        void log(log_level level, std::string_view message, std::string_view source, bool flush_)
+        void log(log_level level, std::string_view message)
         {
             std::scoped_lock lock(g_mutex);
             if (g_init_counter == 0) return;
 
-            const std::string_view resolved_source = source.empty() ? std::string_view{g_default_source} : source;
-
             std::string formatted_message;
-            if (resolved_source.empty())
+            if (g_default_source.empty())
                 formatted_message =
                     std::format("[{}] [{}]: {}", get_current_timestamp(), get_log_level_as_string(level), message);
             else
                 formatted_message = std::format("[{}] [{}] [{}]: {}", get_current_timestamp(),
-                                                get_log_level_as_string(level), resolved_source, message);
+                                                get_log_level_as_string(level), g_default_source, message);
 
-            write_to_outputs(formatted_message, level, flush_);
+            write_to_outputs(formatted_message, level);
         }
 
         void initialize(log_level level,
@@ -168,13 +164,6 @@ namespace
             }
 
             write_to_outputs(std::format("[logcoe] Initialized, log level: {}", get_log_level_as_string(level)));
-        }
-
-        void flush()
-        {
-            std::scoped_lock lock(g_mutex);
-            if (g_init_counter == 0) return;
-            flush_streams();
         }
 
         void shutdown()
@@ -337,25 +326,13 @@ namespace
             return g_init_counter > 0 && level != log_level::none && (console_accepts(level) || file_accepts(level));
         }
 
-        void debug(std::string_view message, std::string_view source, bool flush_)
-        {
-            log(log_level::debug, message, source, flush_);
-        }
+        void debug(std::string_view message) { log(log_level::debug, message); }
 
-        void info(std::string_view message, std::string_view source, bool flush_)
-        {
-            log(log_level::info, message, source, flush_);
-        }
+        void info(std::string_view message) { log(log_level::info, message); }
 
-        void warning(std::string_view message, std::string_view source, bool flush_)
-        {
-            log(log_level::warning, message, source, flush_);
-        }
+        void warning(std::string_view message) { log(log_level::warning, message); }
 
-        void error(std::string_view message, std::string_view source, bool flush_)
-        {
-            log(log_level::error, message, source, flush_);
-        }
+        void error(std::string_view message) { log(log_level::error, message); }
 
     } // namespace internal
 } // namespace
@@ -381,11 +358,10 @@ namespace logcoe
     log_level get_log_level(log_output) { return log_level::none; }
     bool is_enabled(log_level) { return false; }
 
-    void debug(std::string_view, std::string_view, bool) { }
-    void info(std::string_view, std::string_view, bool) { }
-    void warning(std::string_view, std::string_view, bool) { }
-    void error(std::string_view, std::string_view, bool) { }
-    void flush() { }
+    void debug(std::string_view) { }
+    void info(std::string_view) { }
+    void warning(std::string_view) { }
+    void error(std::string_view) { }
 #else
     void initialize(log_level level,
                     const std::string &default_source,
@@ -393,47 +369,34 @@ namespace logcoe
                     bool enable_file,
                     const std::string &filename)
     {
-        internal::initialize(level, default_source, enable_console, enable_file, filename);
+        ::internal::initialize(level, default_source, enable_console, enable_file, filename);
     }
 
-    void shutdown() { internal::shutdown(); }
+    void shutdown() { ::internal::shutdown(); }
 
-    void set_log_level(log_level level) { internal::set_log_level(level); }
-    void set_log_level(log_level level, log_output target) { internal::set_log_level(level, target); }
-    void set_console_output(std::ostream &stream) { internal::set_console_output(stream); }
+    void set_log_level(log_level level) { ::internal::set_log_level(level); }
+    void set_log_level(log_level level, log_output target) { ::internal::set_log_level(level, target); }
+    void set_console_output(std::ostream &stream) { ::internal::set_console_output(stream); }
     std::expected<void, error_reason> set_file_output(const std::string &filename)
     {
-        return internal::set_file_output(filename);
+        return ::internal::set_file_output(filename);
     }
-    void disable_console_output() { internal::disable_console_output(); }
-    void disable_file_output() { internal::disable_file_output(); }
+    void disable_console_output() { ::internal::disable_console_output(); }
+    void disable_file_output() { ::internal::disable_file_output(); }
     std::expected<void, error_reason> set_time_format(const std::string &format)
     {
-        return internal::set_time_format(format);
+        return ::internal::set_time_format(format);
     }
 
-    bool is_initialized() { return internal::is_initialized(); }
-    log_level get_log_level() { return internal::get_log_level(); }
-    log_level get_log_level(log_output target) { return internal::get_log_level(target); }
-    bool is_enabled(log_level level) { return internal::is_enabled(level); }
+    bool is_initialized() { return ::internal::is_initialized(); }
+    log_level get_log_level() { return ::internal::get_log_level(); }
+    log_level get_log_level(log_output target) { return ::internal::get_log_level(target); }
+    bool is_enabled(log_level level) { return ::internal::is_enabled(level); }
 
-    void debug(std::string_view message, std::string_view source, bool flush_)
-    {
-        internal::debug(message, source, flush_);
-    }
-    void info(std::string_view message, std::string_view source, bool flush_)
-    {
-        internal::info(message, source, flush_);
-    }
-    void warning(std::string_view message, std::string_view source, bool flush_)
-    {
-        internal::warning(message, source, flush_);
-    }
-    void error(std::string_view message, std::string_view source, bool flush_)
-    {
-        internal::error(message, source, flush_);
-    }
-    void flush() { internal::flush(); }
+    void debug(std::string_view message) { ::internal::debug(message); }
+    void info(std::string_view message) { ::internal::info(message); }
+    void warning(std::string_view message) { ::internal::warning(message); }
+    void error(std::string_view message) { ::internal::error(message); }
 #endif
 
 } // namespace logcoe

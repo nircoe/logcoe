@@ -62,7 +62,9 @@ logcoe/
 │   ├── logcoe_tests.cpp                # Functional tests
 │   ├── logcoe_thread_tests.cpp         # Thread safety tests
 │   ├── logcoe_error_handling_tests.cpp # std::expected results of the setters
-│   └── logcoe_strip_tests.cpp          # NDEBUG stub tests
+│   ├── logcoe_strip_tests.cpp          # NDEBUG stub tests
+│   └── support/
+│       └── counted_value.hpp           # Counts how often a value is formatted
 ├── docs/                               # Documentation
 └── .github/workflows/                  # CI configuration
 ```
@@ -91,7 +93,7 @@ CI does not run sanitizers or benchmarks.
 - Includes in one block: `<logcoe.hpp>` first, then third-party (`<gtest/gtest.h>`), then std
 - `.clang-format` encodes the formatting rules, the CI format check enforces them
 - Trailing underscore for a parameter that would shadow another identifier in scope
-  (a `flush` parameter becomes `flush_` so it does not shadow the `flush()` function)
+  (the internal `set_time_format` names its parameter `format_`, next to calls to `std::format`)
 - Lines under 120 characters
 - Warnings are errors in the library and the tests (`-Werror -Wall -Wextra -Wpedantic`, `/W4 /WX` on MSVC)
 
