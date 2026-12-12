@@ -78,11 +78,24 @@ The Linux jobs run on `ubuntu-26.04`.
 The Linux Clang job builds with libc++, because libstdc++'s `<expected>` is incompatible with Clang.
 
 - Windows: MSVC Debug and Release, MinGW (GCC) Debug
-- Linux: GCC Debug and Release, Clang with libc++ Debug, format check
+- Linux: GCC Debug and Release, Clang with libc++ Debug, GCC coverage, format check
 - macOS: Apple Clang Debug and Release
 
 Debug jobs run `logcoe_tests`, Release jobs run `logcoe_strip_tests`.
 CI does not run sanitizers or benchmarks.
+
+### Coverage
+
+The Linux coverage job builds with GCC Debug and `--coverage`, runs `logcoe_tests`, and reports with `gcovr`.
+It covers `src/` and `include/` only. The job fails below a floor: lines 95%, functions 95%, branches 75%.
+The floor sits just under the numbers from the first run and can be raised later.
+
+- The job summary has a per-file table of line, function and branch coverage.
+- The full HTML report is one file with per-line detail and opens in the browser.
+- On PRs from this repo, a comment shows the totals and links the report. It updates in place on each push.
+  PRs from forks and from Dependabot get no comment, their token is read-only.
+
+Check that the lines you add or change are covered by your tests, or say why not in the PR.
 
 ## Making Changes
 
