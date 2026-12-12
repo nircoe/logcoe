@@ -125,14 +125,18 @@ jobs:
 
         # Filters keep tests/ and the fetched dependencies out of the report
         - name: Generate coverage report
+          id: gcovr
           run: |
+            status=0
             gcovr --root . --object-directory build \
                 --filter 'src/' --filter 'include/' --exclude-throw-branches \
+                --fail-under-line 95 --fail-under-function 95 --fail-under-branch 75 \
                 --markdown coverage.md --markdown-summary summary.md \
                 --markdown-title "logcoe Code Coverage Report" \
                 --html-details coverage.html --html-single-page \
-                --html-title "logcoe Code Coverage Report"
+                --html-title "logcoe Code Coverage Report" || status=$?
             cat coverage.md >> "$GITHUB_STEP_SUMMARY"
+            echo "status=$status" >> "$GITHUB_OUTPUT"
           shell: bash
 
         - name: Upload HTML report
@@ -159,3 +163,9 @@ jobs:
           with:
             header: coverage
             path: comment.md
+
+        # Fails last so the summary, report and comment are published first
+        - name: Fail below the coverage floor
+          if: steps.gcovr.outputs.status != '0'
+          run: exit 1
+          shell: bash
