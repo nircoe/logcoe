@@ -90,7 +90,7 @@ The Linux coverage job builds with GCC Debug and `--coverage`, runs `logcoe_test
 It covers `src/` and `include/` only. It reports numbers and never fails on a low one, there is no minimum yet.
 
 - The job summary has a per-file table of line, function and branch coverage.
-- The full HTML report is one file with per-line detail. The PR comment links it and it opens in the browser.
+- The full HTML report is one file with per-line detail and opens in the browser.
 - On PRs from this repo, a comment shows the totals and links the report. It updates in place on each push.
   PRs from forks get no comment, their token is read-only.
 
