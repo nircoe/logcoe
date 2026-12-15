@@ -71,6 +71,7 @@ jobs:
         - name: Run tests
           run: |
             ./build/tests/logcoe_tests.exe
+            if ./build/tests/logcoe_tests.exe --gtest_list_tests | grep -q '^LogcoeStripTests'; then exit 1; fi
           shell: bash
 
         - name: Configure CMake (stripped)
