@@ -80,7 +80,7 @@ The Linux jobs run on `ubuntu-26.04`.
 The Linux Clang job builds with libc++, because libstdc++'s `<expected>` is incompatible with Clang.
 
 - Windows: MSVC, MinGW (GCC)
-- Linux: GCC, Clang with libc++, Code Coverage (GCC, Debug), format check
+- Linux: GCC, Clang with libc++, Code Coverage (GCC, Debug), Format Check
 - macOS: Apple Clang
 
 The Release jobs then repeat that in a second build dir with `-DLOGCOE_STRIP_CONFIGS=Release`, so the second run
