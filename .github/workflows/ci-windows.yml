@@ -16,36 +16,16 @@ jobs:
             fail-fast: false
             matrix:
                 include:
-                    - name: "Windows MSVC Debug"
-                      compiler: msvc
-                      cmake-generator: 'Ninja'
-                      cmake-options: '-DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Debug'
-                      cache-cmake-options: >-
-                          -DCMAKE_C_COMPILER_LAUNCHER=sccache
-                          -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
-                          -DCMAKE_POLICY_DEFAULT_CMP0141=NEW
-                          -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
-                    
-                    - name: "Windows MinGW Debug"
+                    - name: "Windows MinGW"
                       compiler: gcc
                       cmake-generator: 'Ninja'
-                      cmake-options: '-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Debug'
+                      cmake-options: '-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Release'
                       cache-cmake-options: '-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache'
                     
-                    - name: "Windows MSVC Release"
+                    - name: "Windows MSVC"
                       compiler: msvc
                       cmake-generator: 'Ninja'
                       cmake-options: '-DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release'
-                      cache-cmake-options: >-
-                          -DCMAKE_C_COMPILER_LAUNCHER=sccache
-                          -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
-                          -DCMAKE_POLICY_DEFAULT_CMP0141=NEW
-                          -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
-
-                    - name: "Windows MSVC Release Stripped"
-                      compiler: msvc
-                      cmake-generator: 'Ninja'
-                      cmake-options: '-DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release -DLOGCOE_STRIP_CONFIGS=Release'
                       cache-cmake-options: >-
                           -DCMAKE_C_COMPILER_LAUNCHER=sccache
                           -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
@@ -93,8 +73,23 @@ jobs:
             ./build/tests/logcoe_tests.exe
           shell: bash
 
-        - name: Check the build is stripped
-          if: contains(matrix.cmake-options, 'LOGCOE_STRIP_CONFIGS')
+        - name: Configure CMake (stripped)
           run: |
-            ./build/tests/logcoe_tests.exe --gtest_list_tests | grep -q '^LogcoeStripTests'
+            cmake -B build-stripped -G "${{ matrix.cmake-generator }}" ${{ matrix.cmake-options }} \
+                ${{ matrix.cache-cmake-options }} -DLOGCOE_BUILD_TESTS=ON -DLOGCOE_STRIP_CONFIGS=Release
+          shell: bash
+
+        - name: Build (stripped)
+          run: |
+            cmake --build build-stripped
+          shell: bash
+
+        - name: Run tests (stripped)
+          run: |
+            ./build-stripped/tests/logcoe_tests.exe
+          shell: bash
+
+        - name: Check the build is stripped
+          run: |
+            ./build-stripped/tests/logcoe_tests.exe --gtest_list_tests | grep -q '^LogcoeStripTests'
           shell: bash

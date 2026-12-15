@@ -79,12 +79,12 @@ Compilers are the ones on the GitHub runners, versions are not pinned, except Li
 The Linux jobs run on `ubuntu-26.04`.
 The Linux Clang job builds with libc++, because libstdc++'s `<expected>` is incompatible with Clang.
 
-- Windows: MSVC Debug, Release and Release Stripped, MinGW (GCC) Debug
-- Linux: GCC Debug, Release and Release Stripped, Clang with libc++ Debug, GCC coverage, format check
-- macOS: Apple Clang Debug, Release and Release Stripped
+- Windows: MSVC, MinGW (GCC)
+- Linux: GCC, Clang with libc++, Code Coverage (GCC, Debug), format check
+- macOS: Apple Clang
 
-Release Stripped jobs add `-DLOGCOE_STRIP_CONFIGS=Release`, so they run the stub tests. The other jobs run the
-functional tests.
+The Release jobs then repeat that in a second build dir with `-DLOGCOE_STRIP_CONFIGS=Release`, so the second run
+covers the stub tests and the first covers the functional tests. A last step checks the stub suite is in the binary.
 CI does not run sanitizers or benchmarks.
 
 ### Coverage
