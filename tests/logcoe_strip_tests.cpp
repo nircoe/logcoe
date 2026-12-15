@@ -10,7 +10,7 @@
 using namespace test_utils;
 
 //==============================================================================
-//                    LogcoeStripTests - NDEBUG stubs
+//                    LogcoeStripTests - stripped stubs
 //==============================================================================
 
 class LogcoeStripTests : public ::testing::Test

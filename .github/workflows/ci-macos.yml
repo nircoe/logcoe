@@ -22,13 +22,16 @@ jobs:
                       compiler: clang
                       cmake-generator: 'Ninja'
                       cmake-options: '-DCMAKE_BUILD_TYPE=Debug'
-                      test-target: logcoe_tests
 
                     - name: "macOS Clang Release"
                       compiler: clang
                       cmake-generator: 'Ninja'
                       cmake-options: '-DCMAKE_BUILD_TYPE=Release'
-                      test-target: logcoe_strip_tests
+
+                    - name: "macOS Clang Release Stripped"
+                      compiler: clang
+                      cmake-generator: 'Ninja'
+                      cmake-options: '-DCMAKE_BUILD_TYPE=Release -DLOGCOE_STRIP_CONFIGS=Release'
 
         steps:
         - name: Checkout repository
@@ -55,5 +58,12 @@ jobs:
         - name: Run tests
           working-directory: build/tests
           run: |
-            ./${{ matrix.test-target }}
+            ./logcoe_tests
+          shell: bash
+
+        - name: Check the build is stripped
+          if: contains(matrix.cmake-options, 'LOGCOE_STRIP_CONFIGS')
+          working-directory: build/tests
+          run: |
+            ./logcoe_tests --gtest_list_tests | grep -q '^LogcoeStripTests'
           shell: bash

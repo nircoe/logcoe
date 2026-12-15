@@ -25,14 +25,12 @@ jobs:
                           -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
                           -DCMAKE_POLICY_DEFAULT_CMP0141=NEW
                           -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
-                      test-target: logcoe_tests
                     
                     - name: "Windows MinGW Debug"
                       compiler: gcc
                       cmake-generator: 'Ninja'
                       cmake-options: '-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Debug'
                       cache-cmake-options: '-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache'
-                      test-target: logcoe_tests
                     
                     - name: "Windows MSVC Release"
                       compiler: msvc
@@ -43,7 +41,16 @@ jobs:
                           -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
                           -DCMAKE_POLICY_DEFAULT_CMP0141=NEW
                           -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
-                      test-target: logcoe_strip_tests
+
+                    - name: "Windows MSVC Release Stripped"
+                      compiler: msvc
+                      cmake-generator: 'Ninja'
+                      cmake-options: '-DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release -DLOGCOE_STRIP_CONFIGS=Release'
+                      cache-cmake-options: >-
+                          -DCMAKE_C_COMPILER_LAUNCHER=sccache
+                          -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+                          -DCMAKE_POLICY_DEFAULT_CMP0141=NEW
+                          -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
 
         steps:
         - name: Checkout repository
@@ -83,5 +90,11 @@ jobs:
         
         - name: Run tests
           run: |
-            ./build/tests/${{ matrix.test-target }}.exe
+            ./build/tests/logcoe_tests.exe
+          shell: bash
+
+        - name: Check the build is stripped
+          if: contains(matrix.cmake-options, 'LOGCOE_STRIP_CONFIGS')
+          run: |
+            ./build/tests/logcoe_tests.exe --gtest_list_tests | grep -q '^LogcoeStripTests'
           shell: bash

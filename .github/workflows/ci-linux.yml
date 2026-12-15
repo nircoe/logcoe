@@ -22,20 +22,22 @@ jobs:
                       compiler: gcc
                       cmake-generator: 'Ninja'
                       cmake-options: '-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Debug'
-                      test-target: logcoe_tests
 
                     # libstdc++'s <expected> is incompatible with Clang, so this job builds with libc++
                     - name: "Linux Clang Debug"
                       compiler: clang
                       cmake-generator: 'Ninja'
                       cmake-options: '-DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22 -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS=-stdlib=libc++ -DCMAKE_EXE_LINKER_FLAGS=-stdlib=libc++'
-                      test-target: logcoe_tests
 
                     - name: "Linux GCC Release"
                       compiler: gcc
                       cmake-generator: 'Ninja'
                       cmake-options: '-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Release'
-                      test-target: logcoe_strip_tests
+
+                    - name: "Linux GCC Release Stripped"
+                      compiler: gcc
+                      cmake-generator: 'Ninja'
+                      cmake-options: '-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Release -DLOGCOE_STRIP_CONFIGS=Release'
 
         steps:
         - name: Checkout repository
@@ -69,7 +71,14 @@ jobs:
         - name: Run tests
           working-directory: build
           run: |
-            ./tests/${{ matrix.test-target }}
+            ./tests/logcoe_tests
+          shell: bash
+
+        - name: Check the build is stripped
+          if: contains(matrix.cmake-options, 'LOGCOE_STRIP_CONFIGS')
+          working-directory: build
+          run: |
+            ./tests/logcoe_tests --gtest_list_tests | grep -q '^LogcoeStripTests'
           shell: bash
 
     format-check:
