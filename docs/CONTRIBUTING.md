@@ -20,20 +20,22 @@ cmake --build .
 ### Running Tests
 
 Tests use [testcoe](https://github.com/nircoe/testcoe), a GoogleTest wrapper.
-There are two executables:
+There is one executable, `logcoe_tests`. Its sources depend on the config:
 
-- `logcoe_tests` covers the real implementation, build without `NDEBUG` (Debug)
-- `logcoe_strip_tests` covers the no-op stubs, build with `NDEBUG` (Release)
+- A normal config builds the functional, thread and error handling suites
+- A stripped config (listed in `LOGCOE_STRIP_CONFIGS`) builds only `logcoe_strip_tests.cpp`, which covers the stubs
 
 ```bash
-# Debug build
+# Normal build
 ./tests/logcoe_tests
 
-# Release build
-./tests/logcoe_strip_tests
+# Stripped build, run the same way
+cmake -DLOGCOE_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release -DLOGCOE_STRIP_CONFIGS=Release ..
+cmake --build .
+./tests/logcoe_tests
 ```
 
-Both executables take the same flags. `--help` lists the suites.
+`--help` lists the suites of the build.
 
 ```bash
 ./tests/logcoe_tests --help
@@ -62,7 +64,7 @@ logcoe/
 │   ├── logcoe_tests.cpp                # Functional tests
 │   ├── logcoe_thread_tests.cpp         # Thread safety tests
 │   ├── logcoe_error_handling_tests.cpp # std::expected results of the setters
-│   ├── logcoe_strip_tests.cpp          # NDEBUG stub tests
+│   ├── logcoe_strip_tests.cpp          # Stub tests, stripped configs only
 │   └── support/
 │       └── counted_value.hpp           # Counts how often a value is formatted
 ├── docs/                               # Documentation
@@ -72,16 +74,17 @@ logcoe/
 ## Continuous Integration
 
 GitHub Actions runs on pushes to `main` and on pull requests to `main`, skipping draft PRs.
-Each job configures with `-DLOGCOE_BUILD_TESTS=ON`, builds, then runs one test executable.
+Each job configures with `-DLOGCOE_BUILD_TESTS=ON`, builds, then runs `logcoe_tests`.
 Compilers are the ones on the GitHub runners, versions are not pinned, except Linux Clang (22).
 The Linux jobs run on `ubuntu-26.04`.
 The Linux Clang job builds with libc++, because libstdc++'s `<expected>` is incompatible with Clang.
 
-- Windows: MSVC Debug and Release, MinGW (GCC) Debug
-- Linux: GCC Debug and Release, Clang with libc++ Debug, GCC coverage, format check
-- macOS: Apple Clang Debug and Release
+- Windows: MSVC Debug, Release and Release Stripped, MinGW (GCC) Debug
+- Linux: GCC Debug, Release and Release Stripped, Clang with libc++ Debug, GCC coverage, format check
+- macOS: Apple Clang Debug, Release and Release Stripped
 
-Debug jobs run `logcoe_tests`, Release jobs run `logcoe_strip_tests`.
+Release Stripped jobs add `-DLOGCOE_STRIP_CONFIGS=Release`, so they run the stub tests. The other jobs run the
+functional tests.
 CI does not run sanitizers or benchmarks.
 
 ### Coverage
@@ -139,7 +142,7 @@ Example:
 
 1. Update the public API in `include/logcoe.hpp` if needed.
 2. Implement it in the anonymous namespace in `src/logcoe.cpp`, with the locking described below.
-3. Add a no-op stub in the `NDEBUG` branch of the public wrappers in `src/logcoe.cpp`.
+3. Add a no-op stub in the `LOGCOE_STRIP` branch of the public wrappers in `src/logcoe.cpp`.
 4. Add tests, covering both success and failure cases.
 5. Update the README and the docs if behavior changed.
 
