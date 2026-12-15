@@ -14,7 +14,7 @@
 using logcoe::log_level;
 using logcoe::log_output;
 
-#ifndef NDEBUG
+#ifndef LOGCOE_STRIP
 namespace
 {
     unsigned int g_init_counter = 0;
@@ -340,7 +340,7 @@ namespace
 
 namespace logcoe
 {
-#ifdef NDEBUG
+#ifdef LOGCOE_STRIP
     void initialize(log_level, const std::string &, bool, bool, const std::string &) { }
 
     void shutdown() { }

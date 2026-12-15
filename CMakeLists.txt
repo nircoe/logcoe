@@ -14,8 +14,23 @@ include(FetchContent)
 include(cmake/logcoe_config.cmake)
 
 option(LOGCOE_BUILD_TESTS "Build the logcoe test suite" OFF)
+set(LOGCOE_STRIP_CONFIGS "" CACHE STRING "Configs (semicolon list) where logcoe compiles to no-op stubs")
+
+# $<CONFIG:> takes a comma list, the cache variable is a semicolon list.
+# $<CONFIG:> with an empty list is 1 when the build has no config name, so skip it.
+if(LOGCOE_STRIP_CONFIGS)
+    string(REPLACE ";" "," logcoe_strip_config_list "${LOGCOE_STRIP_CONFIGS}")
+    set(logcoe_is_stripped "$<CONFIG:${logcoe_strip_config_list}>")
+else()
+    set(logcoe_is_stripped 0)
+endif()
 
 add_library(logcoe STATIC src/logcoe.cpp)
+
+target_compile_definitions(logcoe
+    PRIVATE
+        $<${logcoe_is_stripped}:LOGCOE_STRIP>
+)
 
 target_include_directories(logcoe
     PUBLIC

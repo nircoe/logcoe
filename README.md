@@ -103,7 +103,7 @@ int main()
 - Log level, console stream, log file and time format can change at runtime
 - One public header, built as a static library
 - Windows, Linux and macOS
-- Compiles to no-op stubs in Release builds, see [Release Builds](#release-builds)
+- Can compile to no-op stubs for chosen build configs, see [Stripping Logging](#stripping-logging)
 
 ## API Reference
 
@@ -159,10 +159,21 @@ see [Architecture](docs/ARCHITECTURE.md).
 - Build system: CMake 3.22+
 - Platforms: Windows, Linux, macOS
 
-## Release Builds
+## Stripping Logging
 
-Defining `NDEBUG` (for example `-DCMAKE_BUILD_TYPE=Release`) replaces every function with a no-op stub at
-compile time. Call sites compile unchanged, but nothing is logged, formatted or written to a file:
+Every build type logs by default, Release included. Older versions stripped logging from any build that defined
+`NDEBUG`, so a Release build now logs where it used to log nothing.
+
+`LOGCOE_STRIP_CONFIGS` is a list of build configs where logcoe compiles to no-op stubs. It is empty by default:
+
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DLOGCOE_STRIP_CONFIGS=Release
+cmake -B build -DLOGCOE_STRIP_CONFIGS="Release;MinSizeRel"
+```
+
+The option works per config, so a multi-config generator such as Visual Studio strips only the listed configs.
+In a stripped config every function is a no-op stub. Call sites compile unchanged, but nothing is logged,
+formatted or written to a file:
 
 - `initialize`, `debug`/`info`/`warning`/`error`, `shutdown` and the other setters do nothing.
   Format calls return early because `is_enabled` returns `false`, so they do not format.
@@ -170,9 +181,6 @@ compile time. Call sites compile unchanged, but nothing is logged, formatted or 
 - `get_log_level()` and `get_log_level(target)` return `log_level::none`.
 - `set_file_output(...)` returns success and never creates a file.
 - `set_time_format(...)` returns success.
-
-This is automatic whenever `NDEBUG` is defined, no option is needed. It includes `RelWithDebInfo` and
-`MinSizeRel`, because CMake defines `NDEBUG` for those build types too.
 
 ## Documentation
 

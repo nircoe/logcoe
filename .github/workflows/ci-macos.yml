@@ -18,17 +18,10 @@ jobs:
             fail-fast: false
             matrix:
                 include:
-                    - name: "macOS Clang Debug"
-                      compiler: clang
-                      cmake-generator: 'Ninja'
-                      cmake-options: '-DCMAKE_BUILD_TYPE=Debug'
-                      test-target: logcoe_tests
-
-                    - name: "macOS Clang Release"
+                    - name: "macOS Clang"
                       compiler: clang
                       cmake-generator: 'Ninja'
                       cmake-options: '-DCMAKE_BUILD_TYPE=Release'
-                      test-target: logcoe_strip_tests
 
         steps:
         - name: Checkout repository
@@ -55,5 +48,29 @@ jobs:
         - name: Run tests
           working-directory: build/tests
           run: |
-            ./${{ matrix.test-target }}
+            ./logcoe_tests
+            if ./logcoe_tests --gtest_list_tests | grep -q '^LogcoeStripTests'; then exit 1; fi
+          shell: bash
+
+        - name: Configure CMake (stripped)
+          run: |
+            cmake -B build-stripped -G "${{ matrix.cmake-generator }}" ${{ matrix.cmake-options }} \
+                ${{ env.CACHE_CMAKE_OPTIONS }} -DLOGCOE_BUILD_TESTS=ON -DLOGCOE_STRIP_CONFIGS=Release
+          shell: bash
+
+        - name: Build (stripped)
+          run: |
+            cmake --build build-stripped
+          shell: bash
+
+        - name: Run tests (stripped)
+          working-directory: build-stripped/tests
+          run: |
+            ./logcoe_tests
+          shell: bash
+
+        - name: Check the build is stripped
+          working-directory: build-stripped/tests
+          run: |
+            ./logcoe_tests --gtest_list_tests | grep -q '^LogcoeStripTests'
           shell: bash

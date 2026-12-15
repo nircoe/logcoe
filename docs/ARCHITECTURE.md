@@ -182,11 +182,15 @@ std::tm tm_now;
 - Library type: static
 - Warnings are errors (`-Werror -Wall -Wextra -Wpedantic`, `/W4 /WX` on MSVC)
 
-## Release Build Stripping
+## Build Stripping
 
-Under `NDEBUG`, the whole anonymous-namespace implementation is compiled out with `#ifndef NDEBUG`, so a Release
-build carries none of its code or state. The public `logcoe::` functions in `src/logcoe.cpp` switch to a separate
-`#ifdef NDEBUG` branch of no-op stubs, so call sites compile unchanged.
+Stripping is opt-in. `LOGCOE_STRIP_CONFIGS` is a CMake list of configs, empty by default. For each listed config
+CMake defines `LOGCOE_STRIP` privately on the `logcoe` target, using a per-config generator expression, so
+multi-config generators strip only the listed configs.
+
+Under `LOGCOE_STRIP`, the whole anonymous-namespace implementation is compiled out with `#ifndef LOGCOE_STRIP`, so a
+stripped build carries none of its code or state. The public `logcoe::` functions in `src/logcoe.cpp` switch to a
+separate `#ifdef LOGCOE_STRIP` branch of no-op stubs, so call sites compile unchanged.
 
 Six stubs return a fixed value because there is no state left to report:
 - `is_initialized()` and `is_enabled(level)` return `false`
@@ -194,9 +198,7 @@ Six stubs return a fixed value because there is no state left to report:
 - `set_file_output()` and `set_time_format()` return success, and no file is ever created
 
 In a stripped build the `std::expected` setters always return success. `is_initialized()` and `is_enabled()` return
-`false`, so code inside `if (is_enabled(level))` does not run, and code inside `if (!is_initialized())` does. The
-guard is the bare `NDEBUG` macro, not the "Release" build type, so `RelWithDebInfo` and `MinSizeRel` are stripped too,
-since CMake defines `NDEBUG` for them.
+`false`, so code inside `if (is_enabled(level))` does not run, and code inside `if (!is_initialized())` does.
 
 ## Memory Management
 

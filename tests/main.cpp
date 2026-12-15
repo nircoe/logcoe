@@ -9,7 +9,6 @@ namespace
     void print_help()
     {
         std::cout << "Usage: ./logcoe_tests [options]\n";
-        std::cout << "       ./logcoe_strip_tests [options]\n";
         std::cout << "Options:\n";
         std::cout << "  --help            Display this help message\n";
         std::cout << "  --all             Run all tests (default)\n";
@@ -20,9 +19,9 @@ namespace
         std::cout << "  LogcoeTests              - Functional tests\n";
         std::cout << "  LogcoeThreadTests        - Thread safety tests\n";
         std::cout << "  LogcoeErrorHandlingTests - std::expected results of the setters\n";
-        std::cout << "  LogcoeStripTests         - NDEBUG stub tests\n";
+        std::cout << "  LogcoeStripTests         - No-op stub tests\n";
         std::cout << "\n";
-        std::cout << "LogcoeStripTests exists only in logcoe_strip_tests, the other suites only in logcoe_tests.\n";
+        std::cout << "LogcoeStripTests exists only in stripped configs, the other suites only in the rest.\n";
         std::cout << "\n";
         std::cout << "Example usage:\n";
         std::cout << "  ./logcoe_tests --suite=LogcoeThreadTests\n";
@@ -36,7 +35,7 @@ int main(int argc, char **argv)
     std::cout << "                 logcoe Test Suite                  \n";
     std::cout << "====================================================\n";
     std::cout << "\n";
-    std::cout << "Testing logcoe: functional behavior, thread safety, std::expected error handling, NDEBUG stubs\n";
+    std::cout << "Testing logcoe: functional behavior, thread safety, std::expected error handling, no-op stubs\n";
     std::cout << "\n";
 
     constexpr std::string_view SUITE_PREFIX = "--suite=";
