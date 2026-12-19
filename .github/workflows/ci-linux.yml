@@ -146,7 +146,7 @@ jobs:
             status=0
             gcovr --root . --object-directory build \
                 --filter 'src/' --filter 'include/' --exclude-throw-branches --merge-lines \
-                --fail-under-line 95 --fail-under-function 95 --fail-under-branch 75 \
+                --fail-under-line 99 --fail-under-function 100 --fail-under-branch 92 \
                 --markdown coverage.md --markdown-summary summary.md \
                 --markdown-title "logcoe Code Coverage Report" \
                 --html-details coverage.html --html-single-page \
