@@ -90,8 +90,9 @@ CI does not run sanitizers or benchmarks.
 ### Coverage
 
 The Linux coverage job builds with GCC Debug and `--coverage`, runs `logcoe_tests`, and reports with `gcovr`.
-It covers `src/` and `include/` only. The job fails below a floor: lines 95%, functions 95%, branches 75%.
-The floor sits just under the numbers from the first run and can be raised later.
+It covers `src/` and `include/` only. The job fails below a floor: lines 99%, functions 100%, branches 92%.
+The floor sits just under the current numbers. Raise it when coverage improves.
+The report uses `--merge-lines`, which sums the counts of template instantiations of the same line.
 
 - The job summary has a per-file table of line, function and branch coverage.
 - The full HTML report is one file with per-line detail and opens in the browser.
