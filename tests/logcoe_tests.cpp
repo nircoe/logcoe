@@ -219,6 +219,36 @@ TEST_F(LogcoeTests, Initialization)
 }
 
 //==============================================================================
+//                        Not Initialized
+//==============================================================================
+
+TEST_F(LogcoeTests, NotInitialized)
+{
+    // Test 1: setters, disables and log calls do nothing before initialize
+    {
+        logcoe::set_log_level(logcoe::log_level::error);
+        logcoe::set_log_level(logcoe::log_level::error, logcoe::log_output::file);
+        logcoe::set_console_output(m_test_stream);
+        logcoe::disable_console_output();
+        logcoe::disable_file_output();
+        logcoe::info("Before initialize");
+        logcoe::shutdown();
+
+        EXPECT_FALSE(logcoe::is_initialized());
+        EXPECT_TRUE(m_test_stream.str().empty());
+    }
+
+    // Test 2: those calls leave no state behind
+    {
+        logcoe::initialize();
+        logcoe::info("After initialize");
+
+        EXPECT_EQ(logcoe::get_log_level(), logcoe::log_level::debug);
+        EXPECT_TRUE(m_test_stream.str().empty());
+    }
+}
+
+//==============================================================================
 //                        Log Level
 //==============================================================================
 
@@ -579,6 +609,17 @@ TEST_F(LogcoeTests, Console)
         std::string output = m_test_stream.str();
         EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::info, "Message with source", "TestSource"));
     }
+
+    // Test 4: disable_console_output with the console already off does nothing
+    {
+        logcoe::shutdown();
+        logcoe::initialize(logcoe::log_level::debug, "", false, false);
+
+        logcoe::disable_console_output();
+
+        EXPECT_TRUE(logcoe::is_initialized());
+        EXPECT_FALSE(logcoe::is_enabled(logcoe::log_level::error));
+    }
 }
 
 //==============================================================================
@@ -738,6 +779,19 @@ TEST_F(LogcoeTests, FormattedLogging)
 
         EXPECT_TRUE(matches_log_pattern(m_test_stream.str(), logcoe::log_level::info, "x = 1, y = two"));
     }
+
+    // Test 7: warning and error skip std::format when their level is disabled
+    {
+        g_format_count = 0;
+
+        logcoe::set_log_level(logcoe::log_level::error);
+        logcoe::warning("{}", counted_value{});
+        EXPECT_EQ(g_format_count, 0);
+
+        logcoe::set_log_level(logcoe::log_level::none);
+        logcoe::error("{}", counted_value{});
+        EXPECT_EQ(g_format_count, 0);
+    }
 }
 
 //==============================================================================
@@ -795,6 +849,92 @@ TEST_F(LogcoeTests, FileOutput)
 
         file_content = read_log_file(m_test_filename);
         EXPECT_FALSE(matches_log_pattern(file_content, logcoe::log_level::info, "This shouldn't be in the file"));
+    }
+
+    // Test 2: set_file_output with a file already open closes it and opens the new one
+    {
+        const std::string second_filename = m_test_filename + ".second";
+
+        EXPECT_TRUE(logcoe::set_file_output(m_test_filename).has_value());
+        logcoe::info("Goes to the first file");
+
+        EXPECT_TRUE(logcoe::set_file_output(second_filename).has_value());
+        logcoe::info("Goes to the second file");
+
+        EXPECT_TRUE(
+            matches_log_pattern(read_log_file(m_test_filename), logcoe::log_level::info, "Goes to the first file"));
+        EXPECT_FALSE(
+            matches_log_pattern(read_log_file(m_test_filename), logcoe::log_level::info, "Goes to the second file"));
+        EXPECT_TRUE(
+            matches_log_pattern(read_log_file(second_filename), logcoe::log_level::info, "Goes to the second file"));
+
+        logcoe::disable_file_output();
+
+        std::error_code ec;
+        std::filesystem::remove(second_filename, ec);
+    }
+
+    // Test 3: disable_file_output with no open file does nothing
+    {
+        logcoe::set_console_output(m_test_stream);
+
+        logcoe::disable_file_output();
+
+        EXPECT_TRUE(logcoe::is_initialized());
+
+        logcoe::info("Still logging to the console");
+
+        EXPECT_TRUE(matches_log_pattern(m_test_stream.str(), logcoe::log_level::info, "Still logging to the console"));
+    }
+}
+
+//==============================================================================
+//                        Initialize File Paths
+//==============================================================================
+
+TEST_F(LogcoeTests, InitializeFilePaths)
+{
+    const std::filesystem::path test_dir = m_test_filename + ".dir";
+    const std::string nested_filename = (test_dir / "nested.log").string();
+    std::error_code ec;
+
+    // Test 1: a file in a missing parent dir creates the dir
+    {
+        std::filesystem::remove_all(test_dir, ec);
+
+        logcoe::initialize(logcoe::log_level::debug, "", true, true, nested_filename);
+        logcoe::info("In a new dir");
+        logcoe::shutdown();
+
+        EXPECT_TRUE(std::filesystem::is_directory(test_dir));
+        EXPECT_TRUE(matches_log_pattern(read_log_file(nested_filename), logcoe::log_level::info, "In a new dir"));
+    }
+
+    // Test 2: a file in an existing dir
+    {
+        logcoe::initialize(logcoe::log_level::debug, "", true, true, nested_filename);
+        logcoe::info("In an existing dir");
+        logcoe::shutdown();
+
+        EXPECT_TRUE(matches_log_pattern(read_log_file(nested_filename), logcoe::log_level::info, "In an existing dir"));
+
+        std::filesystem::remove_all(test_dir, ec);
+    }
+
+    // Test 3: an existing file is replaced
+    {
+        {
+            std::ofstream old_file(m_test_filename);
+            old_file << "old content\n";
+        }
+
+        logcoe::initialize(logcoe::log_level::debug, "", true, true, m_test_filename);
+        logcoe::info("New content");
+        logcoe::shutdown();
+
+        const std::string file_content = read_log_file(m_test_filename);
+        EXPECT_EQ(file_content.find("old content"), std::string::npos);
+        EXPECT_TRUE(matches_log_pattern(file_content, logcoe::log_level::info, "New content"));
     }
 }
 
