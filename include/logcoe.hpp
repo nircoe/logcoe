@@ -6,6 +6,7 @@
 #include <expected>
 #include <format>
 #include <iosfwd>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -165,5 +166,70 @@ namespace logcoe
         if (!is_enabled(log_level::error)) return;
         error(std::format(fmt.value, std::forward<args_t>(args)...));
     }
+
+    class logger
+    {
+        struct impl;
+        std::unique_ptr<impl> m_impl;
+
+    public:
+        explicit logger(std::string tag);
+        ~logger();
+        logger(const logger &) = delete;
+        logger &operator=(const logger &) = delete;
+        logger(logger &&other) noexcept;
+        logger &operator=(logger &&other) noexcept;
+
+        void set_log_level(log_level level);
+        void set_log_level(log_level level, log_output target);
+        void set_console_output(std::ostream &stream);
+        [[nodiscard]] std::expected<void, error_reason> set_file_output(const std::string &filename);
+        void disable_console_output();
+        void disable_file_output();
+        [[nodiscard]] std::expected<void, error_reason> set_time_format(const std::string &format);
+
+        // The lower of the console and file levels
+        [[nodiscard]] log_level get_log_level() const;
+        [[nodiscard]] log_level get_log_level(log_output target) const;
+        // True if at least one enabled output accepts the level
+        [[nodiscard]] bool is_enabled(log_level level) const;
+
+        void debug(std::string_view message);
+        void info(std::string_view message);
+        void warning(std::string_view message);
+        void error(std::string_view message);
+
+        template <typename... args_t>
+            requires(sizeof...(args_t) > 0)
+        void debug(internal::checked_format<std::type_identity_t<args_t>...> fmt, args_t &&...args)
+        {
+            if (!is_enabled(log_level::debug)) return;
+            debug(std::format(fmt.value, std::forward<args_t>(args)...));
+        }
+
+        template <typename... args_t>
+            requires(sizeof...(args_t) > 0)
+        void info(internal::checked_format<std::type_identity_t<args_t>...> fmt, args_t &&...args)
+        {
+            if (!is_enabled(log_level::info)) return;
+            info(std::format(fmt.value, std::forward<args_t>(args)...));
+        }
+
+        template <typename... args_t>
+            requires(sizeof...(args_t) > 0)
+        void warning(internal::checked_format<std::type_identity_t<args_t>...> fmt, args_t &&...args)
+        {
+            if (!is_enabled(log_level::warning)) return;
+            warning(std::format(fmt.value, std::forward<args_t>(args)...));
+        }
+
+        template <typename... args_t>
+            requires(sizeof...(args_t) > 0)
+        void error(internal::checked_format<std::type_identity_t<args_t>...> fmt, args_t &&...args)
+        {
+            if (!is_enabled(log_level::error)) return;
+            error(std::format(fmt.value, std::forward<args_t>(args)...));
+        }
+    };
 
 } // namespace logcoe

@@ -19,6 +19,7 @@ namespace
         std::cout << "  LogcoeTests              - Functional tests\n";
         std::cout << "  LogcoeThreadTests        - Thread safety tests\n";
         std::cout << "  LogcoeErrorHandlingTests - std::expected results of the setters\n";
+        std::cout << "  LogcoeLoggerTests        - logcoe::logger class\n";
         std::cout << "  LogcoeStripTests         - No-op stub tests\n";
         std::cout << "\n";
         std::cout << "LogcoeStripTests exists only in stripped configs, the other suites only in the rest.\n";

@@ -8,7 +8,10 @@
 #include <fstream>
 #include <iostream>
 #include <mutex>
+#include <memory>
+#include <string>
 #include <string_view>
+#include <utility>
 #include <system_error>
 
 using logcoe::log_level;
@@ -68,7 +71,18 @@ namespace
 
         std::string get_current_timestamp(state &s) { return format_time(s.m_time_format); }
 
-        std::string get_default_filename() { return "logcoe_" + format_time("%Y-%m-%d_%H-%M-%S") + ".log"; }
+        std::string get_default_filename(std::string tag = "")
+        {
+            for (char &c : tag)
+            {
+                const bool is_safe =
+                    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+                if (!is_safe) c = '_';
+            }
+            if (!tag.empty()) tag += '_';
+
+            return "logcoe_" + tag + format_time("%Y-%m-%d_%H-%M-%S") + ".log";
+        }
 
         constexpr std::string_view get_log_level_as_string(log_level level)
         {
@@ -316,6 +330,32 @@ namespace logcoe
     void info(std::string_view) { }
     void warning(std::string_view) { }
     void error(std::string_view) { }
+
+    struct logger::impl
+    {
+    };
+
+    logger::logger(std::string) { }
+    logger::~logger() = default;
+    logger::logger(logger &&) noexcept = default;
+    logger &logger::operator=(logger &&) noexcept = default;
+
+    void logger::set_log_level(log_level) { }
+    void logger::set_log_level(log_level, log_output) { }
+    void logger::set_console_output(std::ostream &) { }
+    std::expected<void, error_reason> logger::set_file_output(const std::string &) { return {}; }
+    void logger::disable_console_output() { }
+    void logger::disable_file_output() { }
+    std::expected<void, error_reason> logger::set_time_format(const std::string &) { return {}; }
+
+    log_level logger::get_log_level() const { return log_level::none; }
+    log_level logger::get_log_level(log_output) const { return log_level::none; }
+    bool logger::is_enabled(log_level) const { return false; }
+
+    void logger::debug(std::string_view) { }
+    void logger::info(std::string_view) { }
+    void logger::warning(std::string_view) { }
+    void logger::error(std::string_view) { }
 #else
     namespace
     {
@@ -452,6 +492,137 @@ namespace logcoe
     void info(std::string_view message) { log_default(log_level::info, message); }
     void warning(std::string_view message) { log_default(log_level::warning, message); }
     void error(std::string_view message) { log_default(log_level::error, message); }
+
+    struct logger::impl
+    {
+        ::state m_state;
+    };
+
+    logger::logger(std::string tag) : m_impl(std::make_unique<impl>())
+    {
+        std::scoped_lock lock(::get_globals().m_mutex);
+        m_impl->m_state.m_default_source = std::move(tag);
+        m_impl->m_state.m_console_level = log_level::debug;
+        m_impl->m_state.m_file_level = log_level::debug;
+    }
+
+    // Only closes the file, the console stream may be gone already
+    logger::~logger()
+    {
+        if (!m_impl) return;
+        std::scoped_lock lock(::get_globals().m_mutex);
+        m_impl.reset();
+    }
+
+    logger::logger(logger &&other) noexcept : m_impl(std::move(other.m_impl)) { }
+
+    logger &logger::operator=(logger &&other) noexcept
+    {
+        if (this == &other) return *this;
+        std::scoped_lock lock(::get_globals().m_mutex);
+        m_impl = std::move(other.m_impl);
+        return *this;
+    }
+
+    void logger::set_log_level(log_level level)
+    {
+        if (!m_impl) return;
+        std::scoped_lock lock(::get_globals().m_mutex);
+        ::internal::set_log_level(m_impl->m_state, level);
+    }
+
+    void logger::set_log_level(log_level level, log_output target)
+    {
+        if (!m_impl) return;
+        std::scoped_lock lock(::get_globals().m_mutex);
+        ::internal::set_log_level(m_impl->m_state, level, target);
+    }
+
+    void logger::set_console_output(std::ostream &stream)
+    {
+        if (!m_impl) return;
+        std::scoped_lock lock(::get_globals().m_mutex);
+        ::internal::set_console_output(m_impl->m_state, stream);
+    }
+
+    std::expected<void, error_reason> logger::set_file_output(const std::string &filename)
+    {
+        if (!m_impl) return {};
+        std::scoped_lock lock(::get_globals().m_mutex);
+        auto &s = m_impl->m_state;
+        return ::internal::set_file_output(s, filename.empty() ? ::internal::get_default_filename(s.m_default_source)
+                                                               : filename);
+    }
+
+    void logger::disable_console_output()
+    {
+        if (!m_impl) return;
+        std::scoped_lock lock(::get_globals().m_mutex);
+        ::internal::disable_console_output(m_impl->m_state);
+    }
+
+    void logger::disable_file_output()
+    {
+        if (!m_impl) return;
+        std::scoped_lock lock(::get_globals().m_mutex);
+        ::internal::disable_file_output(m_impl->m_state);
+    }
+
+    std::expected<void, error_reason> logger::set_time_format(const std::string &format)
+    {
+        if (!m_impl) return {};
+        std::scoped_lock lock(::get_globals().m_mutex);
+        return ::internal::set_time_format(m_impl->m_state, format);
+    }
+
+    log_level logger::get_log_level() const
+    {
+        if (!m_impl) return log_level::none;
+        std::scoped_lock lock(::get_globals().m_mutex);
+        return ::internal::get_log_level(m_impl->m_state);
+    }
+
+    log_level logger::get_log_level(log_output target) const
+    {
+        if (!m_impl) return log_level::none;
+        std::scoped_lock lock(::get_globals().m_mutex);
+        return ::internal::get_log_level(m_impl->m_state, target);
+    }
+
+    bool logger::is_enabled(log_level level) const
+    {
+        if (!m_impl) return false;
+        std::scoped_lock lock(::get_globals().m_mutex);
+        return ::internal::is_enabled(m_impl->m_state, level);
+    }
+
+    void logger::debug(std::string_view message)
+    {
+        if (!m_impl) return;
+        std::scoped_lock lock(::get_globals().m_mutex);
+        ::internal::log(m_impl->m_state, log_level::debug, message);
+    }
+
+    void logger::info(std::string_view message)
+    {
+        if (!m_impl) return;
+        std::scoped_lock lock(::get_globals().m_mutex);
+        ::internal::log(m_impl->m_state, log_level::info, message);
+    }
+
+    void logger::warning(std::string_view message)
+    {
+        if (!m_impl) return;
+        std::scoped_lock lock(::get_globals().m_mutex);
+        ::internal::log(m_impl->m_state, log_level::warning, message);
+    }
+
+    void logger::error(std::string_view message)
+    {
+        if (!m_impl) return;
+        std::scoped_lock lock(::get_globals().m_mutex);
+        ::internal::log(m_impl->m_state, log_level::error, message);
+    }
 #endif
 
 } // namespace logcoe
