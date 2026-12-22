@@ -60,25 +60,10 @@ Both are created on first use and never destroyed, so a logger destroyed late in
 ## Data Flow
 
 ### 1. Logging Process
-```
-logger.debug/info/warning/error() called
-    ↓
-Acquire mutex lock
-    ↓
-Generate timestamp
-    ↓
-Format message with metadata
-    ↓
-write_to_outputs()
-    ↓
-Write to console (if enabled and the level passes)
-    ↓
-Write to file (if enabled and the level passes)
-    ↓
-Flush each stream written to
-    ↓
-Release mutex lock
-```
+
+`debug`, `info`, `warning` and `error` with a plain message lock the mutex for the whole call.\
+They build the line with its timestamp, level and tag, then write it to the console and to the file.\
+Each output gets the line only if it is enabled and the level passes, and is flushed after the write.
 
 ### 2. Setting a Log File
 ```
@@ -161,7 +146,7 @@ logger.info(fmt, args...)  (header template)
     ↓
 std::format(fmt, args...)
     ↓
-info(message)  (the Logging Process above)
+info(message)  (see Logging Process)
 ```
 
 - The `debug`, `info`, `warning` and `error` overloads that take arguments are templates in `logcoe.hpp`

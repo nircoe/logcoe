@@ -17,10 +17,6 @@ Each logger has its own tag and writes to the console, to a file or to both:
 [06/07/2025__14:30:27] [ERROR] [game]: Failed to open configuration file
 ```
 
-## Dependencies
-
-No third-party libraries.
-
 ## Quick Start
 
 ### 1. Add to your project (CMake)
