@@ -8,7 +8,6 @@ Thread-safe C++ logging library with named loggers, console and file output and 
 
 ## What is logcoe?
 
-logcoe is a small thread-safe C++ logging library.\
 Each logger has its own tag and writes to the console, to a file or to both:
 
 ```
@@ -20,9 +19,7 @@ Each logger has its own tag and writes to the console, to a file or to both:
 
 ## Dependencies
 
-No third-party libraries.\
-Building the tests fetches [testcoe](https://github.com/nircoe/testcoe) from source.\
-Toolchain versions are under [Requirements](#requirements).
+No third-party libraries.
 
 ## Quick Start
 
@@ -103,7 +100,7 @@ int main()
 ## Features
 
 - Named loggers, each with its own tag, log levels, outputs and time format
-- Thread-safe, one mutex guards all loggers
+- Thread-safe
 - Log levels debug, info, warning and error, filtered at runtime
 - Console and file output at the same time, each with its own log level
 - Log level, console stream, log file and time format can change at runtime
@@ -137,7 +134,7 @@ Format checks, level filtering and error handling are described in [Architecture
 
 A logger can be shared between threads, and different loggers can be used from different threads.\
 Don't move or destroy a logger while another thread uses it.\
-One mutex is shared by all loggers, see [Architecture](docs/ARCHITECTURE.md).
+See [Architecture](docs/ARCHITECTURE.md) for how calls are locked.
 
 ## Requirements
 
@@ -164,9 +161,8 @@ The option works per config, so a multi-config generator such as Visual Studio s
 In a stripped config every `logger` member is a no-op stub.\
 Call sites compile unchanged, but nothing is logged, formatted or written to a file:
 
-- Logging calls and setters do nothing.\
-  Format calls return early because `is_enabled` returns `false`.
-- `is_enabled(level)` returns `false`.
+- Logging calls and setters do nothing.
+- `is_enabled(level)` returns `false`, so format calls don't format.
 - `get_log_level()` and `get_log_level(target)` return `log_level::none`.
 - `set_file_output(...)` returns success and never creates a file, so it never returns `file_in_use`.
 - `set_time_format(...)` returns success.
