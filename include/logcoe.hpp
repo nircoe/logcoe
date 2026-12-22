@@ -33,7 +33,8 @@ namespace logcoe
     {
         file_open_failure,
         invalid_time_format,
-        not_initialized
+        not_initialized,
+        file_in_use
     };
 
     void initialize(log_level level = log_level::debug,
@@ -183,6 +184,8 @@ namespace logcoe
         void set_log_level(log_level level);
         void set_log_level(log_level level, log_output target);
         void set_console_output(std::ostream &stream);
+        // Fails with file_in_use when another logger holds the file.
+        // Misses hard links, and names that differ only in case on a case-insensitive file system
         [[nodiscard]] std::expected<void, error_reason> set_file_output(const std::string &filename);
         void disable_console_output();
         void disable_file_output();

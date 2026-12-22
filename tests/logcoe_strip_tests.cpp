@@ -235,4 +235,14 @@ TEST_F(LogcoeStripTests, Logger)
 
         EXPECT_FALSE(log.is_enabled(logcoe::log_level::error));
     }
+
+    // Test 4: two loggers can ask for one path, no file is held
+    {
+        logcoe::logger first("first");
+        logcoe::logger second("second");
+
+        EXPECT_TRUE(first.set_file_output(m_test_filename).has_value());
+        EXPECT_TRUE(second.set_file_output(m_test_filename).has_value());
+        EXPECT_FALSE(std::filesystem::exists(m_test_filename));
+    }
 }

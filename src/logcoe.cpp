@@ -7,12 +7,13 @@
 #include <format>
 #include <fstream>
 #include <iostream>
-#include <mutex>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <system_error>
+#include <utility>
 
 using logcoe::log_level;
 using logcoe::log_output;
@@ -39,6 +40,7 @@ namespace
     {
         std::mutex m_mutex;
         state m_default_state;
+        std::set<std::filesystem::path> m_log_files;
     };
 
     // Never destroyed, so a thread still logging at exit never locks a destroyed mutex.
@@ -82,6 +84,16 @@ namespace
             if (!tag.empty()) tag += '_';
 
             return "logcoe_" + tag + format_time("%Y-%m-%d_%H-%M-%S") + ".log";
+        }
+
+        std::filesystem::path make_file_key(const std::string &filename)
+        {
+            std::error_code ec;
+            const auto full_path = std::filesystem::absolute(filename, ec);
+            auto key = std::filesystem::weakly_canonical(full_path, ec);
+            if (ec) return full_path.lexically_normal();
+
+            return key;
         }
 
         constexpr std::string_view get_log_level_as_string(log_level level)
@@ -496,6 +508,15 @@ namespace logcoe
     struct logger::impl
     {
         ::state m_state;
+        std::filesystem::path m_file_key;
+
+        ~impl() { release_file(); }
+
+        void release_file()
+        {
+            ::get_globals().m_log_files.erase(m_file_key);
+            m_file_key.clear();
+        }
     };
 
     logger::logger(std::string tag) : m_impl(std::make_unique<impl>())
@@ -548,10 +569,29 @@ namespace logcoe
     std::expected<void, error_reason> logger::set_file_output(const std::string &filename)
     {
         if (!m_impl) return {};
-        std::scoped_lock lock(::get_globals().m_mutex);
+        auto &g = ::get_globals();
+        std::scoped_lock lock(g.m_mutex);
         auto &s = m_impl->m_state;
-        return ::internal::set_file_output(s, filename.empty() ? ::internal::get_default_filename(s.m_default_source)
-                                                               : filename);
+        const std::string path = filename.empty() ? ::internal::get_default_filename(s.m_default_source) : filename;
+        auto key = ::internal::make_file_key(path);
+
+        if (key != m_impl->m_file_key && g.m_log_files.contains(key))
+        {
+            ::internal::write_to_outputs(s, std::format("[logcoe] ERROR: Log file already in use: {}", path),
+                                         log_level::error);
+            return std::unexpected(error_reason::file_in_use);
+        }
+
+        const auto result = ::internal::set_file_output(s, path);
+        m_impl->release_file();
+        if (result)
+        {
+            // The file exists now, so a symlink that had no target resolves to it
+            key = ::internal::make_file_key(path);
+            g.m_log_files.insert(key);
+            m_impl->m_file_key = std::move(key);
+        }
+        return result;
     }
 
     void logger::disable_console_output()
@@ -566,6 +606,7 @@ namespace logcoe
         if (!m_impl) return;
         std::scoped_lock lock(::get_globals().m_mutex);
         ::internal::disable_file_output(m_impl->m_state);
+        m_impl->release_file();
     }
 
     std::expected<void, error_reason> logger::set_time_format(const std::string &format)
