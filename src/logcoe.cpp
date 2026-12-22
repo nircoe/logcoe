@@ -21,8 +21,6 @@ using logcoe::log_output;
 #ifndef LOGCOE_STRIP
 namespace
 {
-    unsigned int g_init_counter = 0;
-
     struct state
     {
         std::string m_default_source = "";
@@ -39,7 +37,6 @@ namespace
     struct globals
     {
         std::mutex m_mutex;
-        state m_default_state;
         std::set<std::filesystem::path> m_log_files;
     };
 
@@ -73,7 +70,7 @@ namespace
 
         std::string get_current_timestamp(state &s) { return format_time(s.m_time_format); }
 
-        std::string get_default_filename(std::string tag = "")
+        std::string get_default_filename(std::string tag)
         {
             for (char &c : tag)
             {
@@ -121,7 +118,7 @@ namespace
 
         bool file_accepts(state &s, log_level level) { return s.m_use_file && level >= s.m_file_level; }
 
-        void write_to_outputs(state &s, const std::string &formatted_message, log_level level = log_level::info)
+        void write_to_outputs(state &s, const std::string &formatted_message, log_level level)
         {
             if (console_accepts(s, level))
             {
@@ -136,12 +133,6 @@ namespace
             }
         }
 
-        void flush_streams(state &s)
-        {
-            if (s.m_use_console && s.m_console_stream) s.m_console_stream->flush();
-            if (s.m_use_file && s.m_file_stream.is_open()) s.m_file_stream.flush();
-        }
-
         void log(state &s, log_level level, std::string_view message)
         {
             std::string formatted_message;
@@ -153,62 +144,6 @@ namespace
                                                 get_log_level_as_string(level), s.m_default_source, message);
 
             write_to_outputs(s, formatted_message, level);
-        }
-
-        void initialize(state &s,
-                        log_level level,
-                        const std::string &default_source,
-                        bool enable_console,
-                        bool enable_file,
-                        const std::string &filename)
-        {
-            s.m_console_level = level;
-            s.m_file_level = level;
-            s.m_default_source = default_source;
-            s.m_use_console = enable_console;
-            if (s.m_use_console && !s.m_console_stream) s.m_console_stream = &std::cout;
-            s.m_use_file = enable_file;
-
-            if (filename != s.m_filename) s.m_filename = filename;
-
-            if (s.m_filename.empty() || s.m_filename == "logcoe.log") s.m_filename = get_default_filename();
-
-            if (s.m_use_file)
-            {
-                if (s.m_file_stream.is_open()) s.m_file_stream.close();
-
-                std::filesystem::path filepath(s.m_filename);
-                std::error_code ec;
-
-                if (filepath.has_parent_path() && !std::filesystem::exists(filepath.parent_path(), ec))
-                    std::filesystem::create_directories(filepath.parent_path(), ec);
-
-                if (std::filesystem::exists(filepath, ec) && std::filesystem::is_regular_file(filepath, ec))
-                    std::filesystem::remove(filepath, ec);
-
-                s.m_file_stream.open(s.m_filename);
-                if (!s.m_file_stream.is_open())
-                {
-                    write_to_outputs(s, std::format("[logcoe] ERROR: Failed to open log file: {}", s.m_filename),
-                                     log_level::error);
-                    s.m_use_file = false;
-                }
-            }
-
-            write_to_outputs(s, std::format("[logcoe] Initialized, log level: {}", get_log_level_as_string(level)));
-        }
-
-        void shutdown(state &s)
-        {
-            flush_streams(s);
-            if (s.m_file_stream.is_open()) s.m_file_stream.close();
-
-            s.m_console_stream = nullptr;
-            s.m_use_console = false;
-            s.m_use_file = false;
-            s.m_console_level = log_level::none;
-            s.m_file_level = log_level::none;
-            s.m_filename = "logcoe.log";
         }
 
         void set_log_level(state &s, log_level level)
@@ -240,8 +175,12 @@ namespace
                 s.m_file_stream.close();
             }
 
-            s.m_filename = filename.empty() ? get_default_filename() : filename;
+            s.m_filename = filename;
             s.m_use_file = true;
+
+            // A failure here shows up as a failed open
+            std::error_code ec;
+            std::filesystem::create_directories(std::filesystem::path(s.m_filename).parent_path(), ec);
 
             s.m_file_stream.open(s.m_filename);
             if (!s.m_file_stream.is_open())
@@ -321,28 +260,6 @@ namespace
 namespace logcoe
 {
 #ifdef LOGCOE_STRIP
-    void initialize(log_level, const std::string &, bool, bool, const std::string &) { }
-
-    void shutdown() { }
-
-    void set_log_level(log_level) { }
-    void set_log_level(log_level, log_output) { }
-    void set_console_output(std::ostream &) { }
-    std::expected<void, error_reason> set_file_output(const std::string &) { return {}; }
-    void disable_console_output() { }
-    void disable_file_output() { }
-    std::expected<void, error_reason> set_time_format(const std::string &) { return {}; }
-
-    bool is_initialized() { return false; }
-    log_level get_log_level() { return log_level::none; }
-    log_level get_log_level(log_output) { return log_level::none; }
-    bool is_enabled(log_level) { return false; }
-
-    void debug(std::string_view) { }
-    void info(std::string_view) { }
-    void warning(std::string_view) { }
-    void error(std::string_view) { }
-
     struct logger::impl
     {
     };
@@ -369,142 +286,6 @@ namespace logcoe
     void logger::warning(std::string_view) { }
     void logger::error(std::string_view) { }
 #else
-    namespace
-    {
-        void log_default(log_level level, std::string_view message)
-        {
-            auto &g = ::get_globals();
-            std::scoped_lock lock(g.m_mutex);
-            if (g_init_counter == 0) return;
-
-            ::internal::log(g.m_default_state, level, message);
-        }
-    } // namespace
-
-    void initialize(log_level level,
-                    const std::string &default_source,
-                    bool enable_console,
-                    bool enable_file,
-                    const std::string &filename)
-    {
-        auto &g = ::get_globals();
-        std::scoped_lock lock(g.m_mutex);
-        if (g_init_counter++ > 0)
-            return ::internal::write_to_outputs(g.m_default_state,
-                                                "[logcoe] Already initialized, ignoring new configurations");
-
-        ::internal::initialize(g.m_default_state, level, default_source, enable_console, enable_file, filename);
-    }
-
-    void shutdown()
-    {
-        auto &g = ::get_globals();
-        std::scoped_lock lock(g.m_mutex);
-        if (g_init_counter == 0) return;
-        if (--g_init_counter > 0) return;
-
-        ::internal::shutdown(g.m_default_state);
-    }
-
-    void set_log_level(log_level level)
-    {
-        auto &g = ::get_globals();
-        std::scoped_lock lock(g.m_mutex);
-        if (g_init_counter == 0) return;
-
-        ::internal::set_log_level(g.m_default_state, level);
-    }
-
-    void set_log_level(log_level level, log_output target)
-    {
-        auto &g = ::get_globals();
-        std::scoped_lock lock(g.m_mutex);
-        if (g_init_counter == 0) return;
-
-        ::internal::set_log_level(g.m_default_state, level, target);
-    }
-
-    void set_console_output(std::ostream &stream)
-    {
-        auto &g = ::get_globals();
-        std::scoped_lock lock(g.m_mutex);
-        if (g_init_counter == 0) return;
-
-        ::internal::set_console_output(g.m_default_state, stream);
-    }
-
-    std::expected<void, error_reason> set_file_output(const std::string &filename)
-    {
-        auto &g = ::get_globals();
-        std::scoped_lock lock(g.m_mutex);
-        if (g_init_counter == 0) return std::unexpected(error_reason::not_initialized);
-
-        return ::internal::set_file_output(g.m_default_state, filename);
-    }
-
-    void disable_console_output()
-    {
-        auto &g = ::get_globals();
-        std::scoped_lock lock(g.m_mutex);
-        if (g_init_counter == 0) return;
-
-        ::internal::disable_console_output(g.m_default_state);
-    }
-
-    void disable_file_output()
-    {
-        auto &g = ::get_globals();
-        std::scoped_lock lock(g.m_mutex);
-        if (g_init_counter == 0) return;
-
-        ::internal::disable_file_output(g.m_default_state);
-    }
-
-    std::expected<void, error_reason> set_time_format(const std::string &format)
-    {
-        auto &g = ::get_globals();
-        std::scoped_lock lock(g.m_mutex);
-        if (g_init_counter == 0) return std::unexpected(error_reason::not_initialized);
-
-        return ::internal::set_time_format(g.m_default_state, format);
-    }
-
-    bool is_initialized()
-    {
-        std::scoped_lock lock(::get_globals().m_mutex);
-
-        return g_init_counter > 0;
-    }
-
-    log_level get_log_level()
-    {
-        auto &g = ::get_globals();
-        std::scoped_lock lock(g.m_mutex);
-
-        return ::internal::get_log_level(g.m_default_state);
-    }
-
-    log_level get_log_level(log_output target)
-    {
-        auto &g = ::get_globals();
-        std::scoped_lock lock(g.m_mutex);
-
-        return ::internal::get_log_level(g.m_default_state, target);
-    }
-
-    bool is_enabled(log_level level)
-    {
-        auto &g = ::get_globals();
-        std::scoped_lock lock(g.m_mutex);
-
-        return g_init_counter > 0 && ::internal::is_enabled(g.m_default_state, level);
-    }
-
-    void debug(std::string_view message) { log_default(log_level::debug, message); }
-    void info(std::string_view message) { log_default(log_level::info, message); }
-    void warning(std::string_view message) { log_default(log_level::warning, message); }
-    void error(std::string_view message) { log_default(log_level::error, message); }
-
     struct logger::impl
     {
         ::state m_state;

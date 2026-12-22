@@ -87,7 +87,7 @@ protected:
     void TearDown() override
     {
         for (const auto &file : m_files)
-            std::filesystem::remove(file);
+            std::filesystem::remove_all(file);
     }
 };
 
@@ -580,16 +580,18 @@ TEST_F(LogcoeTests, Outputs)
         EXPECT_TRUE(contains(read_file(file), "new"));
     }
 
-    // Test 4: a missing directory fails and creates nothing
+    // Test 4: a parent that is a file fails and leaves it alone
     {
+        const auto parent = unique_file();
+        std::ofstream(parent) << "keep\n";
         logcoe::logger log("lib");
         log.set_console_output(m_test_stream);
 
-        auto result = log.set_file_output("logger_missing_dir/test.log");
+        auto result = log.set_file_output(parent + "/test.log");
 
         ASSERT_FALSE(result.has_value());
         EXPECT_EQ(result.error(), logcoe::error_reason::file_open_failure);
-        EXPECT_FALSE(std::filesystem::exists("logger_missing_dir"));
+        EXPECT_EQ(read_file(parent), "keep\n");
         EXPECT_TRUE(contains(m_test_stream.str(), "[logcoe] ERROR: Failed to open log file"));
     }
 
@@ -636,6 +638,19 @@ TEST_F(LogcoeTests, Outputs)
 
         EXPECT_TRUE(contains(m_test_stream.str(), "[INFO] [lib]: Still logging to the console"));
     }
+
+    // Test 8: set_file_output creates missing parent directories
+    {
+        const std::filesystem::path dir = unique_file();
+        const auto file = (dir / "nested" / "test.log").string();
+        logcoe::logger log("lib");
+        log.disable_console_output();
+
+        ASSERT_TRUE(log.set_file_output(file).has_value());
+        log.info("in a new dir");
+
+        EXPECT_TRUE(contains(read_file(file), "in a new dir"));
+    }
 }
 
 //==============================================================================
@@ -644,7 +659,9 @@ TEST_F(LogcoeTests, Outputs)
 
 TEST_F(LogcoeTests, InternalErrorLevel)
 {
-    const std::string bad_path = "logger_missing_dir/test.log";
+    const auto parent = unique_file();
+    std::ofstream(parent) << '\n';
+    const std::string bad_path = parent + "/test.log";
     const std::string bad_format(300, 'x');
     logcoe::logger log("lib");
     log.set_console_output(m_test_stream);
@@ -1111,14 +1128,16 @@ TEST_F(LogcoeTests, ReleaseFile)
     // Test 6: an open failure releases the old path and doesn't hold the failed one
     {
         const auto file = unique_file();
-        const std::string missing = "logger_missing_dir/test.log";
+        const auto parent = unique_file();
+        std::ofstream(parent) << '\n';
+        const std::string bad_path = parent + "/test.log";
         logcoe::logger log("lib");
         log.disable_console_output();
         ASSERT_TRUE(log.set_file_output(file).has_value());
 
-        ASSERT_FALSE(log.set_file_output(missing).has_value());
+        ASSERT_FALSE(log.set_file_output(bad_path).has_value());
 
-        auto result = other.set_file_output(missing);
+        auto result = other.set_file_output(bad_path);
         ASSERT_FALSE(result.has_value());
         EXPECT_EQ(result.error(), logcoe::error_reason::file_open_failure);
         EXPECT_TRUE(other.set_file_output(file).has_value());
