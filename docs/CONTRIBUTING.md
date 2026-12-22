@@ -22,7 +22,7 @@ cmake --build .
 Tests use [testcoe](https://github.com/nircoe/testcoe), a GoogleTest wrapper.
 There is one executable, `logcoe_tests`. Its sources depend on the config:
 
-- A normal config builds the functional, thread and error handling suites
+- A normal config builds the functional and thread suites
 - A stripped config (listed in `LOGCOE_STRIP_CONFIGS`) builds only `logcoe_strip_tests.cpp`, which covers the stubs
 
 ```bash
@@ -63,7 +63,6 @@ logcoe/
 │   ├── main.cpp                        # Test runner
 │   ├── logcoe_tests.cpp                # Functional tests
 │   ├── logcoe_thread_tests.cpp         # Thread safety tests
-│   ├── logcoe_error_handling_tests.cpp # std::expected results of the setters
 │   ├── logcoe_strip_tests.cpp          # Stub tests, stripped configs only
 │   └── support/
 │       └── counted_value.hpp           # Counts how often a value is formatted
@@ -105,7 +104,7 @@ Check that the lines you add or change are covered by your tests, or say why not
 
 ### Code Style
 - `snake_case` for functions, variables, types, and enumerators
-- `g_` prefix for anonymous-namespace variables, `m_` prefix for class members
+- `m_` prefix for class and struct members
 - Allman braces (opening brace on its own line), 4-space indent
 - Includes in one block: `<logcoe.hpp>` first, then third-party (`<gtest/gtest.h>`), then std
 - `.clang-format` encodes the formatting rules, the CI format check enforces them
@@ -116,14 +115,15 @@ Check that the lines you add or change are covered by your tests, or say why not
 
 ### Testing Guidelines
 - Put functional tests in `logcoe_tests.cpp` and concurrency tests in `logcoe_thread_tests.cpp`
-- Put tests for `std::expected` results in `logcoe_error_handling_tests.cpp`
-- A new public function also needs a case in `logcoe_strip_tests.cpp`
+- A new `logger` member defined in `src/logcoe.cpp` needs a no-op stub in its `LOGCOE_STRIP` branch
+- Every new `logger` member needs a case in `logcoe_strip_tests.cpp`
 - Name test files `*_tests.cpp` and fixtures `*Tests`
 - Add a new fixture to the suite list in the help text of `tests/main.cpp`
 
 ### Pull Request Process
 
-PRs target `main` and are squash-merged.
+PRs target `main` and are squash-merged.\
+Update the README and the docs when behavior changes.
 
 ### Commit Messages
 - PR title: `[Category]: <title>`
@@ -139,20 +139,9 @@ Example:
 - Add tests for format validation
 ```
 
-## Adding New Features
-
-1. Update the public API in `include/logcoe.hpp` if needed.
-2. Implement it in the anonymous namespace in `src/logcoe.cpp`, with the locking described below.
-3. Add a no-op stub in the `LOGCOE_STRIP` branch of the public wrappers in `src/logcoe.cpp`.
-4. Add tests, covering both success and failure cases.
-5. Update the README and the docs if behavior changed.
-
 ## Thread Safety Guidelines
 
-1. Every function that accesses static state locks `g_mutex` for its full duration.
+1. Every function that accesses logger state or the log file registry holds the global mutex
+   (`get_globals().m_mutex`) while it does.
 2. Do not nest locks. The single mutex is not recursive, so internal helpers must not take it again.
 3. Add a thread safety test for new features that touch shared state.
-
-## Questions?
-
-Contact: games@nircoe.com
