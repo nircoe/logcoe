@@ -19,6 +19,7 @@ class LogcoeThreadTests : public ::testing::Test
 {
 protected:
     std::string m_test_filename;
+    std::vector<std::string> m_files;
     std::stringstream m_test_stream;
     const int NUM_THREADS = 10;
     const int MESSAGES_PER_THREAD = 100;
@@ -27,21 +28,19 @@ protected:
     {
         m_test_filename =
             "thread_test_" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) + ".log";
-
-        while (logcoe::is_initialized())
-        {
-            logcoe::shutdown();
-        }
     }
 
     void TearDown() override
     {
-        while (logcoe::is_initialized())
-        {
-            logcoe::shutdown();
-        }
-
         if (std::filesystem::exists(m_test_filename)) std::filesystem::remove(m_test_filename);
+        for (const auto &file : m_files)
+            std::filesystem::remove(file);
+    }
+
+    std::string unique_file()
+    {
+        m_files.push_back(m_test_filename + "_" + std::to_string(m_files.size()));
+        return m_files.back();
     }
 
     int count_log_entries(const std::string &filename, const std::string &pattern)
@@ -81,14 +80,16 @@ protected:
 
 TEST_F(LogcoeThreadTests, ConcurrentFileLogging)
 {
-    logcoe::initialize(logcoe::log_level::debug, "", false, true, m_test_filename);
+    logcoe::logger log("lib");
+    log.disable_console_output();
+    ASSERT_TRUE(log.set_file_output(m_test_filename).has_value());
 
     std::vector<std::thread> threads;
     std::atomic<int> thread_id_counter(0);
 
     for (int i = 0; i < NUM_THREADS; i++)
     {
-        threads.emplace_back([this, &thread_id_counter]()
+        threads.emplace_back([this, &log, &thread_id_counter]()
         {
             int thread_id = thread_id_counter++;
             std::string thread_name = "Thread-" + std::to_string(thread_id);
@@ -96,7 +97,7 @@ TEST_F(LogcoeThreadTests, ConcurrentFileLogging)
             for (int j = 0; j < MESSAGES_PER_THREAD; j++)
             {
                 std::string message = thread_name + " Message " + std::to_string(j);
-                logcoe::info(message);
+                log.info(message);
 
                 std::this_thread::sleep_for(std::chrono::microseconds(10));
             }
@@ -106,7 +107,7 @@ TEST_F(LogcoeThreadTests, ConcurrentFileLogging)
     for (auto &thread : threads)
         thread.join();
 
-    logcoe::shutdown();
+    log.disable_file_output();
 
     int expected_total = NUM_THREADS * MESSAGES_PER_THREAD;
 
@@ -131,15 +132,15 @@ TEST_F(LogcoeThreadTests, ConcurrentFileLogging)
 
 TEST_F(LogcoeThreadTests, ConcurrentConsoleOutput)
 {
-    logcoe::initialize(logcoe::log_level::debug, "", true, false);
-    logcoe::set_console_output(m_test_stream);
+    logcoe::logger log("lib");
+    log.set_console_output(m_test_stream);
 
     std::vector<std::thread> threads;
     std::atomic<int> thread_id_counter(0);
 
     for (int i = 0; i < NUM_THREADS; i++)
     {
-        threads.emplace_back([this, &thread_id_counter]()
+        threads.emplace_back([this, &log, &thread_id_counter]()
         {
             int thread_id = thread_id_counter++;
             std::string thread_name = "Thread-" + std::to_string(thread_id);
@@ -147,7 +148,7 @@ TEST_F(LogcoeThreadTests, ConcurrentConsoleOutput)
             for (int j = 0; j < MESSAGES_PER_THREAD; j++)
             {
                 std::string message = thread_name + " Message " + std::to_string(j);
-                logcoe::info(message);
+                log.info(message);
 
                 std::this_thread::sleep_for(std::chrono::microseconds(10));
             }
@@ -181,12 +182,15 @@ TEST_F(LogcoeThreadTests, ConcurrentConsoleOutput)
 
 TEST_F(LogcoeThreadTests, ConcurrentLogLevelChange)
 {
-    logcoe::initialize(logcoe::log_level::info, "", false, true, m_test_filename);
+    logcoe::logger log("lib");
+    log.set_log_level(logcoe::log_level::info);
+    log.disable_console_output();
+    ASSERT_TRUE(log.set_file_output(m_test_filename).has_value());
 
     std::vector<std::thread> threads;
     std::atomic<bool> start_flag(false);
 
-    threads.emplace_back([&start_flag]()
+    threads.emplace_back([&log, &start_flag]()
     {
         while (!start_flag.load())
         {
@@ -195,18 +199,18 @@ TEST_F(LogcoeThreadTests, ConcurrentLogLevelChange)
 
         for (int i = 0; i < 5; i++)
         {
-            logcoe::set_log_level(logcoe::log_level::debug);
+            log.set_log_level(logcoe::log_level::debug);
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            logcoe::set_log_level(logcoe::log_level::warning);
+            log.set_log_level(logcoe::log_level::warning);
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            logcoe::set_log_level(logcoe::log_level::info);
+            log.set_log_level(logcoe::log_level::info);
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
     });
 
     for (int level = 0; level < 3; level++)
     {
-        threads.emplace_back([level, &start_flag]()
+        threads.emplace_back([level, &log, &start_flag]()
         {
             while (!start_flag.load())
             {
@@ -214,32 +218,32 @@ TEST_F(LogcoeThreadTests, ConcurrentLogLevelChange)
             }
 
             std::string level_name;
-            void (*log_func)(std::string_view) = nullptr;
+            void (logcoe::logger::*log_func)(std::string_view) = nullptr;
 
             switch (level)
             {
                 case 0:
                     level_name = "DEBUG";
-                    log_func = logcoe::debug;
+                    log_func = &logcoe::logger::debug;
                     break;
                 case 1:
                     level_name = "INFO";
-                    log_func = logcoe::info;
+                    log_func = &logcoe::logger::info;
                     break;
                 case 2:
                     level_name = "WARNING";
-                    log_func = logcoe::warning;
+                    log_func = &logcoe::logger::warning;
                     break;
                 default:
                     level_name = "ERROR";
-                    log_func = logcoe::error;
+                    log_func = &logcoe::logger::error;
                     break;
             }
 
             for (int i = 0; i < 100; i++)
             {
                 std::string message = "Test " + std::to_string(i);
-                log_func(message);
+                (log.*log_func)(message);
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
         });
@@ -249,6 +253,8 @@ TEST_F(LogcoeThreadTests, ConcurrentLogLevelChange)
 
     for (auto &thread : threads)
         thread.join();
+
+    log.disable_file_output();
 
     EXPECT_TRUE(std::filesystem::exists(m_test_filename));
     EXPECT_GT(std::filesystem::file_size(m_test_filename), 0);
@@ -260,12 +266,12 @@ TEST_F(LogcoeThreadTests, ConcurrentLogLevelChange)
 
 TEST_F(LogcoeThreadTests, ConcurrentOutputConfigChange)
 {
-    logcoe::initialize();
+    logcoe::logger log("lib");
 
     std::vector<std::thread> threads;
     std::atomic<bool> start_flag(false);
 
-    threads.emplace_back([this, &start_flag]()
+    threads.emplace_back([this, &log, &start_flag]()
     {
         while (!start_flag.load())
         {
@@ -274,22 +280,22 @@ TEST_F(LogcoeThreadTests, ConcurrentOutputConfigChange)
 
         for (int i = 0; i < 5; i++)
         {
-            [[maybe_unused]] const auto result = logcoe::set_file_output(m_test_filename);
+            [[maybe_unused]] const auto result = log.set_file_output(m_test_filename);
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
 
-            logcoe::disable_file_output();
+            log.disable_file_output();
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
 
             std::stringstream temp;
-            logcoe::set_console_output(temp);
+            log.set_console_output(temp);
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
 
-            logcoe::set_console_output(std::cout);
+            log.set_console_output(std::cout);
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
     });
 
-    threads.emplace_back([&start_flag]()
+    threads.emplace_back([&log, &start_flag]()
     {
         while (!start_flag.load())
         {
@@ -298,7 +304,7 @@ TEST_F(LogcoeThreadTests, ConcurrentOutputConfigChange)
 
         for (int i = 0; i < 200; i++)
         {
-            logcoe::info("Test message " + std::to_string(i));
+            log.info("Test message " + std::to_string(i));
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
     });
@@ -307,4 +313,70 @@ TEST_F(LogcoeThreadTests, ConcurrentOutputConfigChange)
 
     for (auto &thread : threads)
         thread.join();
+}
+
+//==============================================================================
+//                        Concurrent Loggers
+//==============================================================================
+
+TEST_F(LogcoeThreadTests, ConcurrentLoggers)
+{
+    // Test 1: threads creating and destroying loggers on their own paths are never refused
+    {
+        constexpr int THREAD_COUNT = 8;
+        constexpr int LOGGERS_PER_THREAD = 50;
+        std::vector<std::string> files;
+        for (int i = 0; i < THREAD_COUNT; ++i)
+            files.push_back(unique_file());
+        std::atomic<int> failures = 0;
+        std::vector<std::thread> threads;
+
+        for (const auto &file : files)
+            threads.emplace_back([&failures, &file]
+            {
+                for (int i = 0; i < LOGGERS_PER_THREAD; ++i)
+                {
+                    logcoe::logger log("lib");
+                    log.disable_console_output();
+                    if (!log.set_file_output(file).has_value()) ++failures;
+                    log.info("from {}", file);
+                }
+            });
+        for (auto &thread : threads)
+            thread.join();
+
+        EXPECT_EQ(failures, 0);
+        logcoe::logger log("lib");
+        log.disable_console_output();
+        for (const auto &file : files)
+        {
+            EXPECT_GT(count_log_entries(file, "from " + file), 0);
+            EXPECT_TRUE(log.set_file_output(file).has_value());
+        }
+    }
+
+    // Test 2: threads racing for one path, only one logger gets it
+    {
+        constexpr int THREAD_COUNT = 8;
+        const auto file = unique_file();
+        std::atomic<int> winners = 0;
+        std::atomic<int> refused = 0;
+        std::vector<logcoe::logger> loggers;
+        for (int i = 0; i < THREAD_COUNT; ++i)
+            loggers.emplace_back("lib").disable_console_output();
+        std::vector<std::thread> threads;
+
+        for (auto &log : loggers)
+            threads.emplace_back([&log, &file, &winners, &refused]
+            {
+                const auto result = log.set_file_output(file);
+                if (result.has_value()) ++winners;
+                if (!result.has_value() && result.error() == logcoe::error_reason::file_in_use) ++refused;
+            });
+        for (auto &thread : threads)
+            thread.join();
+
+        EXPECT_EQ(winners, 1);
+        EXPECT_EQ(refused, THREAD_COUNT - 1);
+    }
 }

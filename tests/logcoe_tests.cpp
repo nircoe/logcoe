@@ -1,20 +1,24 @@
 #include <logcoe.hpp>
 #include <gtest/gtest.h>
 #include <support/counted_value.hpp>
+#include <atomic>
 #include <chrono>
+#include <expected>
 #include <filesystem>
 #include <format>
 #include <fstream>
-#include <iostream>
+#include <iterator>
+#include <memory>
 #include <ostream>
 #include <regex>
-#include <set>
 #include <sstream>
 #include <streambuf>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
+#include <vector>
 
 using namespace test_utils;
 
@@ -41,11 +45,24 @@ namespace
         }
     };
 
-    template <typename... args_t> void forward_info(std::format_string<args_t...> fmt, args_t &&...args)
+    template <typename... args_t>
+    void forward_info(logcoe::logger &log, std::format_string<args_t...> fmt, args_t &&...args)
     {
-        logcoe::info(fmt, std::forward<args_t>(args)...);
+        log.info(fmt, std::forward<args_t>(args)...);
     }
 
+    logcoe::logger g_namespace_logger("namespace");
+
+    std::string read_file(const std::string &filename)
+    {
+        std::ifstream file(filename);
+        return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    }
+
+    bool is_in_use(const std::expected<void, logcoe::error_reason> &result)
+    {
+        return !result.has_value() && result.error() == logcoe::error_reason::file_in_use;
+    }
 } // namespace
 
 //==============================================================================
@@ -56,233 +73,129 @@ class LogcoeTests : public ::testing::Test
 {
 protected:
     std::stringstream m_test_stream;
-    std::string m_test_filename;
-    std::set<std::string> m_existing_default_logs;
+    std::vector<std::string> m_files;
 
-    void SetUp() override
+    std::string unique_file()
     {
-        m_test_filename =
-            "test_logfile_" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) + ".log";
-
-        while (logcoe::is_initialized())
-        {
-            logcoe::shutdown();
-        }
-
-        m_existing_default_logs = list_default_logs();
+        static std::atomic<int> counter = 0;
+        m_files.push_back("test_logger_" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) +
+                          "_" + std::to_string(counter++) + ".log");
+        return m_files.back();
     }
 
     void TearDown() override
     {
-        while (logcoe::is_initialized())
-        {
-            logcoe::shutdown();
-        }
-
-        if (std::filesystem::exists(m_test_filename)) std::filesystem::remove(m_test_filename);
-
-        remove_created_default_logs();
-    }
-
-    std::set<std::string> list_default_logs()
-    {
-        std::set<std::string> names;
-        std::error_code ec;
-        for (const auto &entry : std::filesystem::directory_iterator(".", ec))
-        {
-            const std::string name = entry.path().filename().string();
-            if (name.starts_with("logcoe_")) names.insert(name);
-        }
-        return names;
-    }
-
-    std::set<std::string> created_default_logs()
-    {
-        std::set<std::string> created;
-        for (const auto &name : list_default_logs())
-            if (!m_existing_default_logs.contains(name)) created.insert(name);
-        return created;
-    }
-
-    void remove_created_default_logs()
-    {
-        std::error_code ec;
-        for (const auto &name : created_default_logs())
-            std::filesystem::remove_all(name, ec);
-    }
-
-    void expect_default_logs_are_plain_files()
-    {
-        const auto created = created_default_logs();
-        EXPECT_FALSE(created.empty());
-        const std::regex shape("logcoe_\\d{4}-\\d{2}-\\d{2}_\\d{2}-\\d{2}-\\d{2}\\.log");
-        for (const auto &name : created)
-        {
-            EXPECT_TRUE(std::filesystem::is_regular_file(name)) << name;
-            EXPECT_TRUE(std::regex_match(name, shape)) << name;
-        }
-    }
-
-    std::string read_log_file(const std::string &filename)
-    {
-        std::ifstream file(filename);
-        if (!file.is_open()) return "";
-
-        std::stringstream buffer;
-        buffer << file.rdbuf();
-        return buffer.str();
-    }
-
-    bool matches_log_pattern(const std::string &text,
-                             logcoe::log_level level,
-                             const std::string &message,
-                             const std::string &source = "")
-    {
-        std::string level_str;
-        switch (level)
-        {
-            case logcoe::log_level::debug:
-                level_str = "DEBUG";
-                break;
-            case logcoe::log_level::info:
-                level_str = "INFO";
-                break;
-            case logcoe::log_level::warning:
-                level_str = "WARNING";
-                break;
-            case logcoe::log_level::error:
-                level_str = "ERROR";
-                break;
-            case logcoe::log_level::none:
-                level_str = "NONE";
-                break;
-        }
-
-        std::string pattern = "\\[.*?\\] \\[" + level_str + "\\]";
-
-        if (!source.empty()) pattern += " \\[" + source + "\\]";
-
-        pattern += ": " + message;
-
-        std::regex re(pattern);
-        return std::regex_search(text, re);
+        for (const auto &file : m_files)
+            std::filesystem::remove_all(file);
     }
 };
 
 //==============================================================================
-//                        Initialization
+//                        Tags And Defaults
 //==============================================================================
 
-TEST_F(LogcoeTests, Initialization)
+TEST_F(LogcoeTests, TagsAndDefaults)
 {
-    // Test 1: default initialization
+    // Test 1: a new logger is enabled for every level
     {
-        logcoe::initialize();
+        logcoe::logger log("lib");
 
-        EXPECT_EQ(logcoe::get_log_level(), logcoe::log_level::debug);
-
-        logcoe::info("Test info message");
-
-        logcoe::shutdown();
+        EXPECT_EQ(log.get_log_level(), logcoe::log_level::debug);
+        EXPECT_EQ(log.get_log_level(logcoe::log_output::console), logcoe::log_level::debug);
+        EXPECT_TRUE(log.is_enabled(logcoe::log_level::debug));
+        EXPECT_FALSE(log.is_enabled(logcoe::log_level::none));
     }
 
-    // Test 2: custom initialization with a file
+    // Test 2: the tag shows in brackets after the level
     {
-        logcoe::initialize(logcoe::log_level::info, "", true, true, m_test_filename);
+        logcoe::logger log("lib");
+        log.set_console_output(m_test_stream);
 
-        EXPECT_EQ(logcoe::get_log_level(), logcoe::log_level::info);
+        log.info("hello");
 
-        logcoe::info("Test debug message");
-
-        EXPECT_TRUE(std::filesystem::exists(m_test_filename));
-
-        std::string file_content = read_log_file(m_test_filename);
-        EXPECT_TRUE(matches_log_pattern(file_content, logcoe::log_level::info, "Test debug message"));
-
-        logcoe::shutdown();
+        EXPECT_TRUE(m_test_stream.str().contains("[INFO] [lib]: hello"));
     }
 
-    // Test 3: out of range log level
+    // Test 3: an empty tag drops its brackets
     {
-        logcoe::initialize(static_cast<logcoe::log_level>(7));
-        EXPECT_TRUE(logcoe::is_initialized());
+        std::stringstream stream;
+        logcoe::logger log("");
+        log.set_console_output(stream);
 
-        logcoe::set_console_output(m_test_stream);
-        logcoe::set_log_level(logcoe::log_level::info);
-        logcoe::info("After out of range level");
+        log.warning("hello");
 
-        EXPECT_TRUE(matches_log_pattern(m_test_stream.str(), logcoe::log_level::info, "After out of range level"));
+        EXPECT_TRUE(stream.str().contains("[WARNING]: hello"));
+        EXPECT_FALSE(stream.str().contains("[]"));
+    }
 
-        logcoe::shutdown();
-        EXPECT_FALSE(logcoe::is_initialized());
+    // Test 4: a logger at namespace scope works
+    {
+        g_namespace_logger.set_console_output(m_test_stream);
+        m_test_stream.str("");
+
+        g_namespace_logger.error("late");
+
+        EXPECT_TRUE(m_test_stream.str().contains("[ERROR] [namespace]: late"));
+        g_namespace_logger.disable_console_output();
     }
 }
 
 //==============================================================================
-//                        Not Initialized
+//                        Levels
 //==============================================================================
 
-TEST_F(LogcoeTests, NotInitialized)
+TEST_F(LogcoeTests, Levels)
 {
-    // Test 1: setters, disables and log calls do nothing before initialize
-    {
-        logcoe::set_log_level(logcoe::log_level::error);
-        logcoe::set_log_level(logcoe::log_level::error, logcoe::log_output::file);
-        logcoe::set_console_output(m_test_stream);
-        logcoe::disable_console_output();
-        logcoe::disable_file_output();
-        logcoe::info("Before initialize");
-        logcoe::shutdown();
+    logcoe::logger log("lib");
+    log.set_console_output(m_test_stream);
 
-        EXPECT_FALSE(logcoe::is_initialized());
-        EXPECT_TRUE(m_test_stream.str().empty());
+    // Test 1: set_log_level filters lower levels
+    {
+        log.set_log_level(logcoe::log_level::warning);
+
+        log.info("hidden");
+        log.warning("shown");
+
+        EXPECT_FALSE(m_test_stream.str().contains("hidden"));
+        EXPECT_TRUE(m_test_stream.str().contains("shown"));
+        EXPECT_FALSE(log.is_enabled(logcoe::log_level::info));
+        EXPECT_TRUE(log.is_enabled(logcoe::log_level::error));
     }
 
-    // Test 2: those calls leave no state behind
+    // Test 2: the per output form and both getters
     {
-        logcoe::initialize();
-        logcoe::info("After initialize");
+        log.set_log_level(logcoe::log_level::error, logcoe::log_output::console);
+        log.set_log_level(logcoe::log_level::info, logcoe::log_output::file);
 
-        EXPECT_EQ(logcoe::get_log_level(), logcoe::log_level::debug);
-        EXPECT_TRUE(m_test_stream.str().empty());
-    }
-}
-
-//==============================================================================
-//                        Log Level
-//==============================================================================
-
-TEST_F(LogcoeTests, LogLevel)
-{
-    // Test 1: messages below the level are filtered
-    {
-        logcoe::initialize(logcoe::log_level::warning);
-        logcoe::set_console_output(m_test_stream);
-
-        logcoe::debug("Debug message");
-        logcoe::info("Info message");
-
-        logcoe::warning("Warning message");
-        logcoe::error("Error message");
-
-        std::string output = m_test_stream.str();
-
-        EXPECT_FALSE(matches_log_pattern(output, logcoe::log_level::debug, "Debug message"));
-        EXPECT_FALSE(matches_log_pattern(output, logcoe::log_level::info, "Info message"));
-
-        EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::warning, "Warning message"));
-        EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::error, "Error message"));
-
-        logcoe::shutdown();
+        EXPECT_EQ(log.get_log_level(logcoe::log_output::console), logcoe::log_level::error);
+        EXPECT_EQ(log.get_log_level(logcoe::log_output::file), logcoe::log_level::info);
+        EXPECT_EQ(log.get_log_level(), logcoe::log_level::info);
     }
 
-    // Test 2: set_log_level changes the level
+    // Test 3: another logger keeps its own level
     {
-        logcoe::initialize(logcoe::log_level::error);
-        EXPECT_EQ(logcoe::get_log_level(), logcoe::log_level::error);
+        logcoe::logger other("other");
 
-        logcoe::set_log_level(logcoe::log_level::debug);
-        EXPECT_EQ(logcoe::get_log_level(), logcoe::log_level::debug);
+        EXPECT_EQ(other.get_log_level(), logcoe::log_level::debug);
+    }
+
+    // Test 4: get_log_level returns the lower level whichever output has it
+    {
+        log.set_log_level(logcoe::log_level::error, logcoe::log_output::console);
+        log.set_log_level(logcoe::log_level::debug, logcoe::log_output::file);
+        EXPECT_EQ(log.get_log_level(), logcoe::log_level::debug);
+
+        log.set_log_level(logcoe::log_level::info, logcoe::log_output::console);
+        log.set_log_level(logcoe::log_level::error, logcoe::log_output::file);
+        EXPECT_EQ(log.get_log_level(), logcoe::log_level::info);
+    }
+
+    // Test 5: set_log_level without a target overrides both
+    {
+        log.set_log_level(logcoe::log_level::warning);
+
+        EXPECT_EQ(log.get_log_level(logcoe::log_output::console), logcoe::log_level::warning);
+        EXPECT_EQ(log.get_log_level(logcoe::log_output::file), logcoe::log_level::warning);
     }
 }
 
@@ -294,155 +207,102 @@ TEST_F(LogcoeTests, PerOutputFiltering)
 {
     // Test 1: console at warning, file at debug
     {
-        logcoe::initialize(logcoe::log_level::debug, "", true, true, m_test_filename);
-        logcoe::set_console_output(m_test_stream);
-        logcoe::set_log_level(logcoe::log_level::warning, logcoe::log_output::console);
+        const auto file = unique_file();
+        logcoe::logger log("lib");
+        log.set_console_output(m_test_stream);
+        ASSERT_TRUE(log.set_file_output(file).has_value());
+        log.set_log_level(logcoe::log_level::warning, logcoe::log_output::console);
 
-        logcoe::debug("Debug message");
-        logcoe::warning("Warning message");
+        log.debug("Debug message");
+        log.warning("Warning message");
 
-        const std::string console_content = m_test_stream.str();
-        EXPECT_FALSE(matches_log_pattern(console_content, logcoe::log_level::debug, "Debug message"));
-        EXPECT_TRUE(matches_log_pattern(console_content, logcoe::log_level::warning, "Warning message"));
-
-        const std::string file_content = read_log_file(m_test_filename);
-        EXPECT_TRUE(matches_log_pattern(file_content, logcoe::log_level::debug, "Debug message"));
-        EXPECT_TRUE(matches_log_pattern(file_content, logcoe::log_level::warning, "Warning message"));
-
-        logcoe::shutdown();
+        EXPECT_FALSE(m_test_stream.str().contains("Debug message"));
+        EXPECT_TRUE(m_test_stream.str().contains("[WARNING] [lib]: Warning message"));
+        EXPECT_TRUE(read_file(file).contains("[DEBUG] [lib]: Debug message"));
+        EXPECT_TRUE(read_file(file).contains("[WARNING] [lib]: Warning message"));
     }
 
     // Test 2: console at debug, file at warning
     {
         m_test_stream.str("");
-        logcoe::initialize(logcoe::log_level::debug, "", true, true, m_test_filename);
-        logcoe::set_console_output(m_test_stream);
-        logcoe::set_log_level(logcoe::log_level::warning, logcoe::log_output::file);
+        const auto file = unique_file();
+        logcoe::logger log("lib");
+        log.set_console_output(m_test_stream);
+        ASSERT_TRUE(log.set_file_output(file).has_value());
+        log.set_log_level(logcoe::log_level::warning, logcoe::log_output::file);
 
-        logcoe::debug("Debug message");
-        logcoe::warning("Warning message");
+        log.debug("Debug message");
+        log.warning("Warning message");
 
-        const std::string console_content = m_test_stream.str();
-        EXPECT_TRUE(matches_log_pattern(console_content, logcoe::log_level::debug, "Debug message"));
-        EXPECT_TRUE(matches_log_pattern(console_content, logcoe::log_level::warning, "Warning message"));
-
-        const std::string file_content = read_log_file(m_test_filename);
-        EXPECT_FALSE(matches_log_pattern(file_content, logcoe::log_level::debug, "Debug message"));
-        EXPECT_TRUE(matches_log_pattern(file_content, logcoe::log_level::warning, "Warning message"));
-
-        logcoe::shutdown();
+        EXPECT_TRUE(m_test_stream.str().contains("[DEBUG] [lib]: Debug message"));
+        EXPECT_TRUE(m_test_stream.str().contains("[WARNING] [lib]: Warning message"));
+        EXPECT_FALSE(read_file(file).contains("Debug message"));
+        EXPECT_TRUE(read_file(file).contains("[WARNING] [lib]: Warning message"));
     }
 
     // Test 3: console at none is silent while the file still logs
     {
         m_test_stream.str("");
-        logcoe::initialize(logcoe::log_level::debug, "", true, true, m_test_filename);
-        logcoe::set_console_output(m_test_stream);
-        logcoe::set_log_level(logcoe::log_level::none, logcoe::log_output::console);
+        const auto file = unique_file();
+        logcoe::logger log("lib");
+        log.set_console_output(m_test_stream);
+        ASSERT_TRUE(log.set_file_output(file).has_value());
+        log.set_log_level(logcoe::log_level::none, logcoe::log_output::console);
 
-        logcoe::error("Error message");
+        log.error("Error message");
 
         EXPECT_TRUE(m_test_stream.str().empty());
-        EXPECT_TRUE(matches_log_pattern(read_log_file(m_test_filename), logcoe::log_level::error, "Error message"));
-
-        logcoe::shutdown();
+        EXPECT_TRUE(read_file(file).contains("[ERROR] [lib]: Error message"));
     }
 
     // Test 4: a file level set before set_file_output applies once the file is on
     {
-        logcoe::initialize();
-        logcoe::set_console_output(m_test_stream);
-        logcoe::set_log_level(logcoe::log_level::error, logcoe::log_output::file);
+        const auto file = unique_file();
+        logcoe::logger log("lib");
+        log.set_console_output(m_test_stream);
+        log.set_log_level(logcoe::log_level::error, logcoe::log_output::file);
 
-        EXPECT_TRUE(logcoe::set_file_output(m_test_filename).has_value());
-        logcoe::warning("Warning message");
-        logcoe::error("Error message");
+        ASSERT_TRUE(log.set_file_output(file).has_value());
+        log.warning("Warning message");
+        log.error("Error message");
 
-        const std::string file_content = read_log_file(m_test_filename);
-        EXPECT_FALSE(matches_log_pattern(file_content, logcoe::log_level::warning, "Warning message"));
-        EXPECT_TRUE(matches_log_pattern(file_content, logcoe::log_level::error, "Error message"));
-
-        logcoe::shutdown();
+        EXPECT_FALSE(read_file(file).contains("Warning message"));
+        EXPECT_TRUE(read_file(file).contains("[ERROR] [lib]: Error message"));
     }
 
     // Test 5: format calls format only what at least one output accepts
     {
         m_test_stream.str("");
-        logcoe::initialize(logcoe::log_level::debug, "", true, true, m_test_filename);
-        logcoe::set_console_output(m_test_stream);
-        logcoe::set_log_level(logcoe::log_level::error, logcoe::log_output::console);
-        logcoe::set_log_level(logcoe::log_level::warning, logcoe::log_output::file);
+        const auto file = unique_file();
+        logcoe::logger log("lib");
+        log.set_console_output(m_test_stream);
+        ASSERT_TRUE(log.set_file_output(file).has_value());
+        log.set_log_level(logcoe::log_level::error, logcoe::log_output::console);
+        log.set_log_level(logcoe::log_level::warning, logcoe::log_output::file);
         g_format_count = 0;
 
-        logcoe::info("info {}", counted_value{});
+        log.info("info {}", counted_value{});
         EXPECT_EQ(g_format_count, 0);
 
-        logcoe::warning("warning {}", counted_value{});
+        log.warning("warning {}", counted_value{});
         EXPECT_EQ(g_format_count, 1);
 
         EXPECT_TRUE(m_test_stream.str().empty());
-        EXPECT_TRUE(matches_log_pattern(read_log_file(m_test_filename), logcoe::log_level::warning, "warning"));
-    }
-}
-
-TEST_F(LogcoeTests, PerOutputLevelState)
-{
-    // Test 1: initialize sets both levels
-    {
-        logcoe::initialize(logcoe::log_level::warning);
-
-        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::console), logcoe::log_level::warning);
-        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::file), logcoe::log_level::warning);
-        EXPECT_EQ(logcoe::get_log_level(), logcoe::log_level::warning);
+        EXPECT_TRUE(read_file(file).contains("[WARNING] [lib]: warning"));
     }
 
-    // Test 2: get_log_level returns the lower of two differing levels
+    // Test 6: the level of a disabled console doesn't trigger formatting
     {
-        logcoe::set_log_level(logcoe::log_level::error, logcoe::log_output::console);
-        logcoe::set_log_level(logcoe::log_level::debug, logcoe::log_output::file);
+        logcoe::logger log("lib");
+        ASSERT_TRUE(log.set_file_output(unique_file()).has_value());
+        log.set_log_level(logcoe::log_level::debug, logcoe::log_output::console);
+        log.set_log_level(logcoe::log_level::error, logcoe::log_output::file);
+        log.disable_console_output();
+        g_format_count = 0;
 
-        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::console), logcoe::log_level::error);
-        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::file), logcoe::log_level::debug);
-        EXPECT_EQ(logcoe::get_log_level(), logcoe::log_level::debug);
+        log.info("{}", counted_value{});
 
-        logcoe::set_log_level(logcoe::log_level::info, logcoe::log_output::console);
-        logcoe::set_log_level(logcoe::log_level::error, logcoe::log_output::file);
-
-        EXPECT_EQ(logcoe::get_log_level(), logcoe::log_level::info);
-    }
-
-    // Test 3: a second initialize leaves differing levels alone
-    {
-        logcoe::initialize(logcoe::log_level::debug);
-
-        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::console), logcoe::log_level::info);
-        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::file), logcoe::log_level::error);
-    }
-
-    // Test 4: set_log_level without a target overrides both
-    {
-        logcoe::set_log_level(logcoe::log_level::warning);
-
-        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::console), logcoe::log_level::warning);
-        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::file), logcoe::log_level::warning);
-    }
-
-    // Test 5: both levels are none after shutdown
-    {
-        logcoe::shutdown();
-        logcoe::shutdown();
-
-        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::console), logcoe::log_level::none);
-        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::file), logcoe::log_level::none);
-    }
-
-    // Test 6: set_log_level with a target before initialize has no effect
-    {
-        logcoe::set_log_level(logcoe::log_level::debug, logcoe::log_output::console);
-        logcoe::set_log_level(logcoe::log_level::debug, logcoe::log_output::file);
-
-        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::console), logcoe::log_level::none);
-        EXPECT_EQ(logcoe::get_log_level(logcoe::log_output::file), logcoe::log_level::none);
+        EXPECT_EQ(g_format_count, 0);
     }
 }
 
@@ -452,304 +312,141 @@ TEST_F(LogcoeTests, PerOutputLevelState)
 
 TEST_F(LogcoeTests, IsEnabled)
 {
-    // Test 1: false before initialize and after shutdown
+    logcoe::logger log("lib");
+    log.set_console_output(m_test_stream);
+
+    // Test 1: false below the log level, true at and above it
     {
-        EXPECT_FALSE(logcoe::is_enabled(logcoe::log_level::error));
+        log.set_log_level(logcoe::log_level::warning);
 
-        logcoe::initialize();
-        logcoe::shutdown();
-
-        EXPECT_FALSE(logcoe::is_enabled(logcoe::log_level::error));
+        EXPECT_FALSE(log.is_enabled(logcoe::log_level::debug));
+        EXPECT_FALSE(log.is_enabled(logcoe::log_level::info));
+        EXPECT_TRUE(log.is_enabled(logcoe::log_level::warning));
+        EXPECT_TRUE(log.is_enabled(logcoe::log_level::error));
     }
 
-    // Test 2: false below the log level, true at and above it
+    // Test 2: false for none, also when the output levels are none
     {
-        logcoe::initialize(logcoe::log_level::warning);
+        EXPECT_FALSE(log.is_enabled(logcoe::log_level::none));
 
-        EXPECT_FALSE(logcoe::is_enabled(logcoe::log_level::debug));
-        EXPECT_FALSE(logcoe::is_enabled(logcoe::log_level::info));
-        EXPECT_TRUE(logcoe::is_enabled(logcoe::log_level::warning));
-        EXPECT_TRUE(logcoe::is_enabled(logcoe::log_level::error));
+        log.set_log_level(logcoe::log_level::none);
+
+        EXPECT_FALSE(log.is_enabled(logcoe::log_level::none));
+        EXPECT_FALSE(log.is_enabled(logcoe::log_level::error));
     }
 
-    // Test 3: false for none, also when the output levels are none
+    // Test 3: true when only one of two outputs accepts the level
     {
-        EXPECT_FALSE(logcoe::is_enabled(logcoe::log_level::none));
+        ASSERT_TRUE(log.set_file_output(unique_file()).has_value());
+        log.set_log_level(logcoe::log_level::error, logcoe::log_output::console);
+        log.set_log_level(logcoe::log_level::info, logcoe::log_output::file);
 
-        logcoe::set_log_level(logcoe::log_level::none);
+        EXPECT_TRUE(log.is_enabled(logcoe::log_level::info));
 
-        EXPECT_FALSE(logcoe::is_enabled(logcoe::log_level::none));
-        EXPECT_FALSE(logcoe::is_enabled(logcoe::log_level::error));
+        log.set_log_level(logcoe::log_level::info, logcoe::log_output::console);
+        log.set_log_level(logcoe::log_level::error, logcoe::log_output::file);
+
+        EXPECT_TRUE(log.is_enabled(logcoe::log_level::info));
     }
 
-    // Test 4: true when only one of two outputs accepts the level
+    // Test 4: the level of a disabled output doesn't count
     {
-        EXPECT_TRUE(logcoe::set_file_output(m_test_filename).has_value());
-        logcoe::set_log_level(logcoe::log_level::error, logcoe::log_output::console);
-        logcoe::set_log_level(logcoe::log_level::info, logcoe::log_output::file);
+        log.disable_console_output();
 
-        EXPECT_TRUE(logcoe::is_enabled(logcoe::log_level::info));
-
-        logcoe::set_log_level(logcoe::log_level::info, logcoe::log_output::console);
-        logcoe::set_log_level(logcoe::log_level::error, logcoe::log_output::file);
-
-        EXPECT_TRUE(logcoe::is_enabled(logcoe::log_level::info));
+        EXPECT_FALSE(log.is_enabled(logcoe::log_level::info));
+        EXPECT_TRUE(log.is_enabled(logcoe::log_level::error));
     }
 
-    // Test 5: the level of a disabled output doesn't count
+    // Test 5: false with both outputs disabled
     {
-        logcoe::disable_console_output();
+        log.disable_file_output();
 
-        EXPECT_FALSE(logcoe::is_enabled(logcoe::log_level::info));
-        EXPECT_TRUE(logcoe::is_enabled(logcoe::log_level::error));
-    }
-
-    // Test 6: false with both outputs disabled
-    {
-        logcoe::disable_file_output();
-
-        EXPECT_FALSE(logcoe::is_enabled(logcoe::log_level::error));
+        EXPECT_FALSE(log.is_enabled(logcoe::log_level::error));
     }
 }
 
 //==============================================================================
-//                        Internal Error Messages
+//                        Format Calls
 //==============================================================================
 
-TEST_F(LogcoeTests, InternalErrorLevel)
+TEST_F(LogcoeTests, FormatCalls)
 {
-    const std::string bad_path = "nonexistent_dir/" + m_test_filename;
-    const std::string bad_format(300, 'x');
+    logcoe::logger log("lib");
+    log.set_console_output(m_test_stream);
 
-    // Test 1: a console at warning still shows the setter errors
+    // Test 1: every level formats its arguments
     {
-        logcoe::initialize(logcoe::log_level::warning, "", false);
-        logcoe::set_console_output(m_test_stream);
+        log.debug("a {}", 1);
+        log.info("b {}", 2);
+        log.warning("c {}", 3);
+        log.error("d {}", 4);
 
-        EXPECT_FALSE(logcoe::set_file_output(bad_path).has_value());
-        EXPECT_FALSE(logcoe::set_time_format(bad_format).has_value());
-
-        EXPECT_NE(m_test_stream.str().find("[logcoe] ERROR: Failed to open log file"), std::string::npos);
-        EXPECT_NE(m_test_stream.str().find("[logcoe] ERROR: Invalid time format"), std::string::npos);
-
-        logcoe::shutdown();
-        m_test_stream.str("");
+        const auto text = m_test_stream.str();
+        EXPECT_TRUE(text.contains("[DEBUG] [lib]: a 1"));
+        EXPECT_TRUE(text.contains("[INFO] [lib]: b 2"));
+        EXPECT_TRUE(text.contains("[WARNING] [lib]: c 3"));
+        EXPECT_TRUE(text.contains("[ERROR] [lib]: d 4"));
     }
 
-    // Test 2: a console at warning still shows a file that initialize can't open
+    // Test 2: a filtered level doesn't format its arguments
     {
-        std::streambuf *cout_buf = std::cout.rdbuf(m_test_stream.rdbuf());
-        logcoe::initialize(logcoe::log_level::warning, "", true, true, ".");
-        logcoe::shutdown();
-        std::cout.rdbuf(cout_buf);
-
-        EXPECT_NE(m_test_stream.str().find("[logcoe] ERROR: Failed to open log file"), std::string::npos);
-
-        m_test_stream.str("");
-    }
-
-    // Test 3: a console at none shows none of them
-    {
-        std::streambuf *cout_buf = std::cout.rdbuf(m_test_stream.rdbuf());
-        logcoe::initialize(logcoe::log_level::none, "", true, true, ".");
-        EXPECT_FALSE(logcoe::set_file_output(bad_path).has_value());
-        EXPECT_FALSE(logcoe::set_time_format(bad_format).has_value());
-        logcoe::shutdown();
-        std::cout.rdbuf(cout_buf);
-
-        EXPECT_TRUE(m_test_stream.str().empty());
-    }
-}
-
-//==============================================================================
-//                        Console
-//==============================================================================
-
-TEST_F(LogcoeTests, Console)
-{
-    // Test 1: output goes to the redirected stream
-    {
-        logcoe::initialize();
-        logcoe::set_console_output(m_test_stream);
-
-        logcoe::info("Test message");
-
-        std::string output = m_test_stream.str();
-        EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::info, "Test message"));
-
-        logcoe::shutdown();
-    }
-
-    // Test 2: disable_console_output stops console output
-    {
-        m_test_stream.str("");
-        logcoe::initialize();
-        logcoe::set_console_output(m_test_stream);
-
-        logcoe::info("Before disable");
-
-        logcoe::disable_console_output();
-        logcoe::info("After disable");
-
-        std::string output = m_test_stream.str();
-        EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::info, "Before disable"));
-        EXPECT_FALSE(matches_log_pattern(output, logcoe::log_level::info, "After disable"));
-
-        logcoe::shutdown();
-    }
-
-    // Test 3: source field appears in the message
-    {
-        m_test_stream.str("");
-        logcoe::initialize(logcoe::log_level::debug, "TestSource");
-        logcoe::set_console_output(m_test_stream);
-
-        logcoe::info("Message with source");
-
-        std::string output = m_test_stream.str();
-        EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::info, "Message with source", "TestSource"));
-    }
-
-    // Test 4: disable_console_output with the console already off does nothing
-    {
-        logcoe::shutdown();
-        logcoe::initialize(logcoe::log_level::debug, "", false, false);
-
-        logcoe::disable_console_output();
-
-        EXPECT_TRUE(logcoe::is_initialized());
-        EXPECT_FALSE(logcoe::is_enabled(logcoe::log_level::error));
-    }
-}
-
-//==============================================================================
-//                        String View Parameters
-//==============================================================================
-
-TEST_F(LogcoeTests, StringViewParameters)
-{
-    logcoe::initialize();
-    logcoe::set_console_output(m_test_stream);
-
-    // Test 1: the message is read by its length, not up to a null terminator
-    {
-        const std::string buffer = "HelloWorld";
-        const std::string_view view = buffer;
-
-        logcoe::info(view.substr(0, 5));
-
-        EXPECT_TRUE(m_test_stream.str().ends_with(": Hello\n"));
-    }
-
-    // Test 2: literal and std::string callers log the same text
-    {
-        m_test_stream.str("");
-
-        logcoe::warning("literal message");
-        logcoe::error(std::string("owned message"));
-
-        std::string output = m_test_stream.str();
-        EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::warning, "literal message"));
-        EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::error, "owned message"));
-    }
-
-    // Test 3: a view message gets the default source
-    {
-        logcoe::shutdown();
-        m_test_stream.str("");
-        logcoe::initialize(logcoe::log_level::debug, "DefaultSource");
-        logcoe::set_console_output(m_test_stream);
-
-        logcoe::debug(std::string_view("view message"));
-
-        EXPECT_TRUE(
-            matches_log_pattern(m_test_stream.str(), logcoe::log_level::debug, "view message", "DefaultSource"));
-    }
-
-    // Test 4: braces in a message with no arguments are logged as is
-    {
-        m_test_stream.str("");
-        const std::string runtime_message = "runtime {} {0} }{";
-
-        logcoe::info("{}");
-        logcoe::info("{{}}");
-        logcoe::info(runtime_message);
-
-        const std::string output = m_test_stream.str();
-        EXPECT_NE(output.find(": {}\n"), std::string::npos);
-        EXPECT_NE(output.find(": {{}}\n"), std::string::npos);
-        EXPECT_NE(output.find(": " + runtime_message + "\n"), std::string::npos);
-    }
-}
-
-//==============================================================================
-//                        Formatted Logging
-//==============================================================================
-
-TEST_F(LogcoeTests, FormattedLogging)
-{
-    logcoe::initialize();
-    logcoe::set_console_output(m_test_stream);
-
-    // Test 1: format calls fill in their arguments at their own level
-    {
-        logcoe::debug("x = {}", 1);
-        logcoe::info("{} and {}", "a", 2.5);
-        logcoe::warning("no arguments");
-        logcoe::error("{:>4}|", 7);
-
-        std::string output = m_test_stream.str();
-        EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::debug, "x = 1"));
-        EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::info, "a and 2.5"));
-        EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::warning, "no arguments"));
-        EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::error, "   7\\|"));
-    }
-
-    // Test 2: the default source from initialize is used
-    {
-        logcoe::shutdown();
-        m_test_stream.str("");
-        logcoe::initialize(logcoe::log_level::debug, "DefaultSource");
-        logcoe::set_console_output(m_test_stream);
-
-        logcoe::info("x = {}", 1);
-
-        EXPECT_TRUE(matches_log_pattern(m_test_stream.str(), logcoe::log_level::info, "x = 1", "DefaultSource"));
-    }
-
-    // Test 3: a filtered level skips std::format, an enabled one runs it
-    {
-        logcoe::set_log_level(logcoe::log_level::warning);
+        log.set_log_level(logcoe::log_level::error);
         g_format_count = 0;
 
-        logcoe::debug("{}", counted_value{});
-        logcoe::info("{}", counted_value{});
+        log.debug("{}", counted_value{});
+        log.info("{}", counted_value{});
+        log.warning("{}", counted_value{});
         EXPECT_EQ(g_format_count, 0);
 
-        logcoe::warning("{}", counted_value{});
-        logcoe::error("{}", counted_value{});
+        log.error("{}", counted_value{});
+        EXPECT_EQ(g_format_count, 1);
+    }
+
+    // Test 3: an enabled level formats its arguments once per call
+    {
+        log.set_log_level(logcoe::log_level::warning);
+        g_format_count = 0;
+
+        log.warning("{}", counted_value{});
+        log.error("{}", counted_value{});
+
         EXPECT_EQ(g_format_count, 2);
     }
 
-    // Test 4: the level of a disabled console doesn't trigger formatting
+    // Test 4: warning and error skip std::format when their level is disabled
     {
-        EXPECT_TRUE(logcoe::set_file_output(m_test_filename).has_value());
-        logcoe::set_log_level(logcoe::log_level::debug, logcoe::log_output::console);
-        logcoe::set_log_level(logcoe::log_level::error, logcoe::log_output::file);
-        logcoe::disable_console_output();
         g_format_count = 0;
 
-        logcoe::info("{}", counted_value{});
+        log.set_log_level(logcoe::log_level::error);
+        log.warning("{}", counted_value{});
+        EXPECT_EQ(g_format_count, 0);
 
+        log.set_log_level(logcoe::log_level::none);
+        log.error("{}", counted_value{});
         EXPECT_EQ(g_format_count, 0);
     }
+}
 
-    // Test 5: every argument must be named, in any field form
+TEST_F(LogcoeTests, FormatFields)
+{
+    logcoe::logger log("lib");
+    log.set_console_output(m_test_stream);
+
+    // Test 1: several arguments, no arguments and a width
     {
-        logcoe::shutdown();
+        log.info("{} and {}", "a", 2.5);
+        log.warning("no arguments");
+        log.error("{:>4}|", 7);
+
+        const auto text = m_test_stream.str();
+        EXPECT_TRUE(text.contains("[INFO] [lib]: a and 2.5"));
+        EXPECT_TRUE(text.contains("[WARNING] [lib]: no arguments"));
+        EXPECT_TRUE(text.contains("[ERROR] [lib]:    7|"));
+    }
+
+    // Test 2: every argument must be named, in any field form
+    {
         m_test_stream.str("");
-        logcoe::initialize();
-        logcoe::set_console_output(m_test_stream);
 
         static_assert(logcoe::internal::uses_every_argument<1>("x {}"));
         static_assert(logcoe::internal::uses_every_argument<2>("{1} {0}"));
@@ -761,36 +458,238 @@ TEST_F(LogcoeTests, FormattedLogging)
         static_assert(!logcoe::internal::uses_every_argument<2>("{1} {1}"));
         static_assert(!logcoe::internal::uses_every_argument<3>("{:>{}}"));
 
-        logcoe::info("{1} {0}", "a", "b");
-        logcoe::info("{:>{}}|", 7, 4);
-        logcoe::info("{{}} {}", 5);
+        log.info("{1} {0}", "a", "b");
+        log.info("{:>{}}|", 7, 4);
+        log.info("{{}} {}", 5);
 
-        std::string output = m_test_stream.str();
-        EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::info, "b a"));
-        EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::info, "   7\\|"));
-        EXPECT_TRUE(matches_log_pattern(output, logcoe::log_level::info, "\\{\\} 5"));
+        const auto text = m_test_stream.str();
+        EXPECT_TRUE(text.contains("[INFO] [lib]: b a"));
+        EXPECT_TRUE(text.contains("[INFO] [lib]:    7|"));
+        EXPECT_TRUE(text.contains("[INFO] [lib]: {} 5"));
     }
 
-    // Test 6: a wrapper can forward its own std::format_string
+    // Test 3: a wrapper can forward its own std::format_string
     {
         m_test_stream.str("");
 
-        forward_info("x = {}, y = {}", 1, "two");
+        forward_info(log, "x = {}, y = {}", 1, "two");
 
-        EXPECT_TRUE(matches_log_pattern(m_test_stream.str(), logcoe::log_level::info, "x = 1, y = two"));
+        EXPECT_TRUE(m_test_stream.str().contains("[INFO] [lib]: x = 1, y = two"));
+    }
+}
+
+//==============================================================================
+//                        String View Parameters
+//==============================================================================
+
+TEST_F(LogcoeTests, StringViewParameters)
+{
+    logcoe::logger log("lib");
+    log.set_console_output(m_test_stream);
+
+    // Test 1: the message is read by its length, not up to a null terminator
+    {
+        const std::string buffer = "HelloWorld";
+        const std::string_view view = buffer;
+
+        log.info(view.substr(0, 5));
+
+        EXPECT_TRUE(m_test_stream.str().ends_with("[lib]: Hello\n"));
     }
 
-    // Test 7: warning and error skip std::format when their level is disabled
+    // Test 2: literal and std::string callers log the same text
     {
-        g_format_count = 0;
+        m_test_stream.str("");
 
-        logcoe::set_log_level(logcoe::log_level::error);
-        logcoe::warning("{}", counted_value{});
-        EXPECT_EQ(g_format_count, 0);
+        log.warning("literal message");
+        log.error(std::string("owned message"));
 
-        logcoe::set_log_level(logcoe::log_level::none);
-        logcoe::error("{}", counted_value{});
-        EXPECT_EQ(g_format_count, 0);
+        EXPECT_TRUE(m_test_stream.str().contains("[WARNING] [lib]: literal message"));
+        EXPECT_TRUE(m_test_stream.str().contains("[ERROR] [lib]: owned message"));
+    }
+
+    // Test 3: braces in a message with no arguments are logged as is
+    {
+        m_test_stream.str("");
+        const std::string runtime_message = "runtime {} {0} }{";
+
+        log.info("{}");
+        log.info("{{}}");
+        log.info(runtime_message);
+
+        const auto text = m_test_stream.str();
+        EXPECT_TRUE(text.contains(": {}\n"));
+        EXPECT_TRUE(text.contains(": {{}}\n"));
+        EXPECT_TRUE(text.contains(": " + runtime_message + "\n"));
+    }
+}
+
+//==============================================================================
+//                        Outputs
+//==============================================================================
+
+TEST_F(LogcoeTests, Outputs)
+{
+    // Test 1: console and file are separate per logger
+    {
+        std::stringstream stream_a;
+        std::stringstream stream_b;
+        const auto file_b = unique_file();
+        logcoe::logger a("a");
+        logcoe::logger b("b");
+        a.set_console_output(stream_a);
+        b.set_console_output(stream_b);
+        ASSERT_TRUE(b.set_file_output(file_b).has_value());
+
+        a.info("from a");
+        b.info("from b");
+        b.disable_file_output();
+
+        EXPECT_TRUE(stream_a.str().contains("from a"));
+        EXPECT_FALSE(stream_a.str().contains("from b"));
+        EXPECT_TRUE(stream_b.str().contains("from b"));
+        EXPECT_TRUE(read_file(file_b).contains("from b"));
+        EXPECT_FALSE(read_file(file_b).contains("from a"));
+    }
+
+    // Test 2: disable_console_output stops console output
+    {
+        logcoe::logger log("lib");
+        log.set_console_output(m_test_stream);
+        log.disable_console_output();
+        log.disable_console_output();
+
+        log.error("nothing");
+
+        EXPECT_TRUE(m_test_stream.str().empty());
+        EXPECT_FALSE(log.is_enabled(logcoe::log_level::error));
+
+        log.set_console_output(m_test_stream);
+        log.error("back");
+
+        EXPECT_TRUE(m_test_stream.str().contains("[ERROR] [lib]: back"));
+    }
+
+    // Test 3: set_file_output truncates an existing file
+    {
+        const auto file = unique_file();
+        std::ofstream(file) << "old content\n";
+        logcoe::logger log("lib");
+        log.disable_console_output();
+
+        ASSERT_TRUE(log.set_file_output(file).has_value());
+        log.info("new");
+
+        EXPECT_FALSE(read_file(file).contains("old content"));
+        EXPECT_TRUE(read_file(file).contains("new"));
+    }
+
+    // Test 4: a parent that is a file fails and leaves it alone
+    {
+        const auto parent = unique_file();
+        std::ofstream(parent) << "keep\n";
+        logcoe::logger log("lib");
+        log.set_console_output(m_test_stream);
+
+        auto result = log.set_file_output(parent + "/test.log");
+
+        ASSERT_FALSE(result.has_value());
+        EXPECT_EQ(result.error(), logcoe::error_reason::file_open_failure);
+        EXPECT_EQ(read_file(parent), "keep\n");
+        EXPECT_TRUE(m_test_stream.str().contains("[logcoe] ERROR: Failed to open log file"));
+    }
+
+    // Test 5: disable_file_output stops file output
+    {
+        const auto file = unique_file();
+        logcoe::logger log("lib");
+        log.disable_console_output();
+        ASSERT_TRUE(log.set_file_output(file).has_value());
+        log.info("before disable");
+
+        log.disable_file_output();
+        log.info("after disable");
+
+        EXPECT_TRUE(read_file(file).contains("before disable"));
+        EXPECT_FALSE(read_file(file).contains("after disable"));
+    }
+
+    // Test 6: set_file_output with a file already open closes it and opens the new one
+    {
+        const auto first_file = unique_file();
+        const auto second_file = unique_file();
+        logcoe::logger log("lib");
+        log.disable_console_output();
+
+        ASSERT_TRUE(log.set_file_output(first_file).has_value());
+        log.info("Goes to the first file");
+        ASSERT_TRUE(log.set_file_output(second_file).has_value());
+        log.info("Goes to the second file");
+
+        EXPECT_TRUE(read_file(first_file).contains("Goes to the first file"));
+        EXPECT_FALSE(read_file(first_file).contains("Goes to the second file"));
+        EXPECT_TRUE(read_file(second_file).contains("Goes to the second file"));
+    }
+
+    // Test 7: disable_file_output with no open file does nothing
+    {
+        m_test_stream.str("");
+        logcoe::logger log("lib");
+        log.set_console_output(m_test_stream);
+
+        log.disable_file_output();
+        log.info("Still logging to the console");
+
+        EXPECT_TRUE(m_test_stream.str().contains("[INFO] [lib]: Still logging to the console"));
+    }
+
+    // Test 8: set_file_output creates missing parent directories
+    {
+        const std::filesystem::path dir = unique_file();
+        const auto file = (dir / "nested" / "test.log").string();
+        logcoe::logger log("lib");
+        log.disable_console_output();
+
+        ASSERT_TRUE(log.set_file_output(file).has_value());
+        log.info("in a new dir");
+
+        EXPECT_TRUE(read_file(file).contains("in a new dir"));
+    }
+}
+
+//==============================================================================
+//                        Internal Error Messages
+//==============================================================================
+
+TEST_F(LogcoeTests, InternalErrorLevel)
+{
+    const auto parent = unique_file();
+    std::ofstream(parent) << '\n';
+    const std::string bad_path = parent + "/test.log";
+    const std::string bad_format(300, 'x');
+    logcoe::logger log("lib");
+    log.set_console_output(m_test_stream);
+
+    // Test 1: a console at warning still shows the setter errors
+    {
+        log.set_log_level(logcoe::log_level::warning);
+
+        EXPECT_FALSE(log.set_file_output(bad_path).has_value());
+        EXPECT_FALSE(log.set_time_format(bad_format).has_value());
+
+        EXPECT_TRUE(m_test_stream.str().contains("[logcoe] ERROR: Failed to open log file"));
+        EXPECT_TRUE(m_test_stream.str().contains("[logcoe] ERROR: Invalid time format"));
+    }
+
+    // Test 2: a console at none shows none of them
+    {
+        m_test_stream.str("");
+        log.set_log_level(logcoe::log_level::none);
+
+        EXPECT_FALSE(log.set_file_output(bad_path).has_value());
+        EXPECT_FALSE(log.set_time_format(bad_format).has_value());
+
+        EXPECT_TRUE(m_test_stream.str().empty());
     }
 }
 
@@ -802,139 +701,26 @@ TEST_F(LogcoeTests, Flush)
 {
     // Test 1: every level flushes the console once per call
     {
-        logcoe::initialize(logcoe::log_level::debug);
         sync_counting_buf buf;
         std::ostream stream(&buf);
-        logcoe::set_console_output(stream);
+        logcoe::logger log("lib");
+        log.set_console_output(stream);
 
         buf.reset();
-        logcoe::debug("m");
+        log.debug("m");
         EXPECT_EQ(buf.sync_count(), 1);
 
         buf.reset();
-        logcoe::info("m");
+        log.info("m");
         EXPECT_EQ(buf.sync_count(), 1);
 
         buf.reset();
-        logcoe::warning("m");
+        log.warning("m");
         EXPECT_EQ(buf.sync_count(), 1);
 
         buf.reset();
-        logcoe::error("m");
+        log.error("m");
         EXPECT_EQ(buf.sync_count(), 1);
-
-        logcoe::disable_console_output();
-    }
-}
-
-//==============================================================================
-//                        File Output
-//==============================================================================
-
-TEST_F(LogcoeTests, FileOutput)
-{
-    // Test 1: file output can be enabled and disabled
-    {
-        logcoe::initialize();
-
-        EXPECT_TRUE(logcoe::set_file_output(m_test_filename).has_value());
-
-        logcoe::info("File test message");
-
-        std::string file_content = read_log_file(m_test_filename);
-        EXPECT_TRUE(matches_log_pattern(file_content, logcoe::log_level::info, "File test message"));
-
-        logcoe::disable_file_output();
-        logcoe::info("This shouldn't be in the file");
-
-        file_content = read_log_file(m_test_filename);
-        EXPECT_FALSE(matches_log_pattern(file_content, logcoe::log_level::info, "This shouldn't be in the file"));
-    }
-
-    // Test 2: set_file_output with a file already open closes it and opens the new one
-    {
-        const std::string second_filename = m_test_filename + ".second";
-
-        EXPECT_TRUE(logcoe::set_file_output(m_test_filename).has_value());
-        logcoe::info("Goes to the first file");
-
-        EXPECT_TRUE(logcoe::set_file_output(second_filename).has_value());
-        logcoe::info("Goes to the second file");
-
-        EXPECT_TRUE(
-            matches_log_pattern(read_log_file(m_test_filename), logcoe::log_level::info, "Goes to the first file"));
-        EXPECT_FALSE(
-            matches_log_pattern(read_log_file(m_test_filename), logcoe::log_level::info, "Goes to the second file"));
-        EXPECT_TRUE(
-            matches_log_pattern(read_log_file(second_filename), logcoe::log_level::info, "Goes to the second file"));
-
-        logcoe::disable_file_output();
-
-        std::error_code ec;
-        std::filesystem::remove(second_filename, ec);
-    }
-
-    // Test 3: disable_file_output with no open file does nothing
-    {
-        logcoe::set_console_output(m_test_stream);
-
-        logcoe::disable_file_output();
-
-        EXPECT_TRUE(logcoe::is_initialized());
-
-        logcoe::info("Still logging to the console");
-
-        EXPECT_TRUE(matches_log_pattern(m_test_stream.str(), logcoe::log_level::info, "Still logging to the console"));
-    }
-}
-
-//==============================================================================
-//                        Initialize File Paths
-//==============================================================================
-
-TEST_F(LogcoeTests, InitializeFilePaths)
-{
-    const std::filesystem::path test_dir = m_test_filename + ".dir";
-    const std::string nested_filename = (test_dir / "nested.log").string();
-    std::error_code ec;
-
-    // Test 1: a file in a missing parent dir creates the dir
-    {
-        std::filesystem::remove_all(test_dir, ec);
-
-        logcoe::initialize(logcoe::log_level::debug, "", true, true, nested_filename);
-        logcoe::info("In a new dir");
-        logcoe::shutdown();
-
-        EXPECT_TRUE(std::filesystem::is_directory(test_dir));
-        EXPECT_TRUE(matches_log_pattern(read_log_file(nested_filename), logcoe::log_level::info, "In a new dir"));
-    }
-
-    // Test 2: a file in an existing dir
-    {
-        logcoe::initialize(logcoe::log_level::debug, "", true, true, nested_filename);
-        logcoe::info("In an existing dir");
-        logcoe::shutdown();
-
-        EXPECT_TRUE(matches_log_pattern(read_log_file(nested_filename), logcoe::log_level::info, "In an existing dir"));
-
-        std::filesystem::remove_all(test_dir, ec);
-    }
-
-    // Test 3: an existing file is replaced
-    {
-        {
-            std::ofstream old_file(m_test_filename);
-            old_file << "old content\n";
-        }
-
-        logcoe::initialize(logcoe::log_level::debug, "", true, true, m_test_filename);
-        logcoe::info("New content");
-        logcoe::shutdown();
-
-        const std::string file_content = read_log_file(m_test_filename);
-        EXPECT_EQ(file_content.find("old content"), std::string::npos);
-        EXPECT_TRUE(matches_log_pattern(file_content, logcoe::log_level::info, "New content"));
     }
 }
 
@@ -944,67 +730,615 @@ TEST_F(LogcoeTests, InitializeFilePaths)
 
 TEST_F(LogcoeTests, TimeFormat)
 {
-    // Test 1: custom time format is used in the output
+    logcoe::logger log("lib");
+    log.set_console_output(m_test_stream);
+
+    // Test 1: a valid format is used
     {
-        logcoe::initialize();
-        logcoe::set_console_output(m_test_stream);
+        EXPECT_TRUE(log.set_time_format("TIME").has_value());
 
-        [[maybe_unused]] const auto result = logcoe::set_time_format("%H:%M:%S");
+        log.info("x");
 
-        logcoe::info("Custom time format");
+        EXPECT_TRUE(m_test_stream.str().contains("[TIME] [INFO] [lib]: x"));
+    }
 
-        std::string output = m_test_stream.str();
-        std::regex time_pattern("\\[\\d{2}:\\d{2}:\\d{2}\\]");
-        EXPECT_TRUE(std::regex_search(output, time_pattern));
+    // Test 2: an invalid format fails and keeps the old one
+    {
+        m_test_stream.str("");
+
+        auto result = log.set_time_format("");
+
+        ASSERT_FALSE(result.has_value());
+        EXPECT_EQ(result.error(), logcoe::error_reason::invalid_time_format);
+        EXPECT_TRUE(m_test_stream.str().contains("Invalid time format"));
+
+        log.info("y");
+        EXPECT_TRUE(m_test_stream.str().contains("[TIME] [INFO] [lib]: y"));
+    }
+
+    // Test 3: a custom time format applies to the output
+    {
+        m_test_stream.str("");
+        EXPECT_TRUE(log.set_time_format("%H:%M:%S").has_value());
+
+        log.info("z");
+
+        EXPECT_TRUE(std::regex_search(m_test_stream.str(), std::regex("\\[\\d{2}:\\d{2}:\\d{2}\\] \\[INFO\\]")));
+    }
+
+    // Test 4: a format that overflows the buffer fails
+    {
+        auto result = log.set_time_format(std::string(300, 'x'));
+
+        ASSERT_FALSE(result.has_value());
+        EXPECT_EQ(result.error(), logcoe::error_reason::invalid_time_format);
     }
 }
 
 //==============================================================================
-//                        Default Filename
+//                        Default File Name
 //==============================================================================
 
-TEST_F(LogcoeTests, DefaultFilename)
+TEST_F(LogcoeTests, DefaultFileName)
 {
-    // Test 1: initialize with the default filename
+    auto find_files = [](const std::string &prefix)
     {
-        logcoe::initialize(logcoe::log_level::debug, "", true, true);
+        std::vector<std::filesystem::path> found;
+        for (const auto &entry : std::filesystem::directory_iterator("."))
+            if (entry.path().filename().string().starts_with(prefix)) found.push_back(entry.path());
+        return found;
+    };
+    auto expect_default_log = [](const std::filesystem::path &path, const std::string &tag_part)
+    {
+        const std::regex shape("logcoe_" + tag_part + "\\d{4}-\\d{2}-\\d{2}_\\d{2}-\\d{2}-\\d{2}\\.log");
+        EXPECT_TRUE(std::filesystem::is_regular_file(path)) << path;
+        EXPECT_TRUE(std::regex_match(path.filename().string(), shape)) << path;
+    };
 
-        expect_default_logs_are_plain_files();
+    // Test 1: two tags in the same second both get their own file
+    {
+        logcoe::logger a("name_a");
+        logcoe::logger b("name_b");
+        a.disable_console_output();
+        b.disable_console_output();
 
-        // Close the file before deleting it. A leftover log would let the next block pass without creating its own.
-        logcoe::shutdown();
-        remove_created_default_logs();
+        EXPECT_TRUE(a.set_file_output("").has_value());
+        EXPECT_TRUE(b.set_file_output("").has_value());
+
+        EXPECT_EQ(find_files("logcoe_name_a_").size(), 1u);
+        EXPECT_EQ(find_files("logcoe_name_b_").size(), 1u);
+        for (const auto &path : find_files("logcoe_name_a_"))
+            expect_default_log(path, "name_a_");
+        for (const auto &path : find_files("logcoe_name_b_"))
+            expect_default_log(path, "name_b_");
+
+        // Close the files before deleting them. A leftover log would let a later block pass without creating its own.
+        a.disable_file_output();
+        b.disable_file_output();
+        for (const auto &path : find_files("logcoe_name_"))
+            std::filesystem::remove(path);
     }
 
-    // Test 2: initialize with an empty filename
+    // Test 2: unsafe characters in the tag become underscores
     {
-        logcoe::initialize(logcoe::log_level::debug, "", true, true, "");
+        logcoe::logger log("my lib/x:1-y_Z{}~");
+        log.disable_console_output();
 
-        expect_default_logs_are_plain_files();
+        EXPECT_TRUE(log.set_file_output("").has_value());
 
-        logcoe::shutdown();
-        remove_created_default_logs();
+        EXPECT_TRUE(log.get_file_path().filename().string().starts_with("logcoe_my_lib_x_1-y_"));
+        EXPECT_EQ(find_files("logcoe_my_lib_x_1-y_Z____").size(), 1u);
+        for (const auto &path : find_files("logcoe_my_lib_x_1-y_Z____"))
+            expect_default_log(path, "my_lib_x_1-y_Z____");
+        log.disable_file_output();
+        for (const auto &path : find_files("logcoe_my_lib_x_1-y_Z____"))
+            std::filesystem::remove(path);
     }
 
-    // Test 3: set_file_output with an empty filename
+    // Test 3: an empty tag keeps the plain name
     {
-        logcoe::initialize();
+        logcoe::logger log("");
+        log.disable_console_output();
 
-        EXPECT_TRUE(logcoe::set_file_output("").has_value());
+        EXPECT_TRUE(log.set_file_output("").has_value());
 
-        expect_default_logs_are_plain_files();
-
-        logcoe::shutdown();
-        remove_created_default_logs();
+        const auto found = find_files("logcoe_2");
+        EXPECT_EQ(found.size(), 1u);
+        for (const auto &path : found)
+            expect_default_log(path, "");
+        log.disable_file_output();
+        for (const auto &path : found)
+            std::filesystem::remove(path);
     }
 
-    // Test 4: default filename ignores the time format
+    // Test 4: the default file name ignores the time format
     {
-        logcoe::initialize();
-        EXPECT_TRUE(logcoe::set_time_format("%H:%M:%S").has_value());
+        logcoe::logger log("");
+        log.disable_console_output();
+        EXPECT_TRUE(log.set_time_format("%H:%M:%S").has_value());
 
-        EXPECT_TRUE(logcoe::set_file_output("").has_value());
+        EXPECT_TRUE(log.set_file_output("").has_value());
 
-        expect_default_logs_are_plain_files();
+        const auto found = find_files("logcoe_2");
+        EXPECT_EQ(found.size(), 1u);
+        for (const auto &path : found)
+            expect_default_log(path, "");
+        log.disable_file_output();
+        for (const auto &path : found)
+            std::filesystem::remove(path);
+    }
+
+    // Test 5: a default name that is held or already on disk is not used again
+    {
+        {
+            logcoe::logger first("dup");
+            logcoe::logger second("dup");
+            first.disable_console_output();
+            second.disable_console_output();
+
+            EXPECT_TRUE(first.set_file_output("").has_value());
+            EXPECT_TRUE(second.set_file_output("").has_value());
+            first.info("from first");
+            second.info("from second");
+        }
+        {
+            logcoe::logger third("dup");
+            third.disable_console_output();
+
+            EXPECT_TRUE(third.set_file_output("").has_value());
+            third.info("from third");
+        }
+
+        const auto found = find_files("logcoe_dup_");
+        EXPECT_EQ(found.size(), 3u);
+        std::string content;
+        for (const auto &path : found)
+        {
+            content += read_file(path.string());
+            std::filesystem::remove(path);
+        }
+        EXPECT_TRUE(content.contains("from first"));
+        EXPECT_TRUE(content.contains("from second"));
+        EXPECT_TRUE(content.contains("from third"));
+    }
+}
+
+//==============================================================================
+//                        File Path
+//==============================================================================
+
+TEST_F(LogcoeTests, FilePath)
+{
+    auto resolved = [](const std::string &file)
+    { return std::filesystem::weakly_canonical(std::filesystem::absolute(file)); };
+
+    // Test 1: empty until a file is open, then the absolute path, empty again once disabled
+    {
+        const auto file = unique_file();
+        logcoe::logger log("lib");
+        log.disable_console_output();
+        EXPECT_TRUE(log.get_file_path().empty());
+
+        ASSERT_TRUE(log.set_file_output(file).has_value());
+        EXPECT_EQ(log.get_file_path(), resolved(file));
+
+        log.disable_file_output();
+        EXPECT_TRUE(log.get_file_path().empty());
+    }
+
+    // Test 2: a refused path keeps the current one, a failed open leaves none
+    {
+        const auto file = unique_file();
+        const auto held = unique_file();
+        const auto parent = unique_file();
+        std::ofstream(parent) << '\n';
+        logcoe::logger owner("owner");
+        logcoe::logger log("lib");
+        owner.disable_console_output();
+        log.disable_console_output();
+        ASSERT_TRUE(owner.set_file_output(held).has_value());
+        ASSERT_TRUE(log.set_file_output(file).has_value());
+
+        EXPECT_TRUE(is_in_use(log.set_file_output(held)));
+        EXPECT_EQ(log.get_file_path(), resolved(file));
+
+        EXPECT_FALSE(log.set_file_output(parent + "/test.log").has_value());
+        EXPECT_TRUE(log.get_file_path().empty());
+    }
+
+    // Test 3: the path moves with the logger
+    {
+        const auto file = unique_file();
+        logcoe::logger source("source");
+        source.disable_console_output();
+        ASSERT_TRUE(source.set_file_output(file).has_value());
+
+        logcoe::logger target(std::move(source));
+
+        EXPECT_EQ(target.get_file_path(), resolved(file));
+        EXPECT_TRUE(source.get_file_path().empty());
+    }
+}
+
+//==============================================================================
+//                        Move
+//==============================================================================
+
+TEST_F(LogcoeTests, Move)
+{
+    // Test 1: a moved-from logger is a no-op and not enabled
+    {
+        logcoe::logger from("from");
+        from.set_console_output(m_test_stream);
+        logcoe::logger to(std::move(from));
+
+        from.error("ignored");
+        from.set_log_level(logcoe::log_level::debug);
+        from.set_log_level(logcoe::log_level::debug, logcoe::log_output::file);
+        from.set_console_output(m_test_stream);
+        from.debug("ignored");
+        from.info("ignored");
+        from.warning("ignored");
+        from.disable_console_output();
+        from.disable_file_output();
+
+        EXPECT_TRUE(m_test_stream.str().empty());
+        EXPECT_FALSE(from.is_enabled(logcoe::log_level::error));
+        EXPECT_EQ(from.get_log_level(), logcoe::log_level::none);
+        EXPECT_EQ(from.get_log_level(logcoe::log_output::console), logcoe::log_level::none);
+        EXPECT_TRUE(from.set_file_output(unique_file()).has_value());
+        EXPECT_TRUE(from.set_time_format("%H").has_value());
+        EXPECT_FALSE(std::filesystem::exists(m_files.back()));
+
+        to.info("kept");
+        EXPECT_TRUE(m_test_stream.str().contains("[INFO] [from]: kept"));
+    }
+
+    // Test 2: move assignment takes the state and closes the old file
+    {
+        const auto old_file = unique_file();
+        logcoe::logger target("target");
+        target.disable_console_output();
+        ASSERT_TRUE(target.set_file_output(old_file).has_value());
+        logcoe::logger source("source");
+        source.set_console_output(m_test_stream);
+
+        target = std::move(source);
+        auto &same = target;
+        target = std::move(same);
+        target.info("moved");
+
+        EXPECT_TRUE(m_test_stream.str().contains("[INFO] [source]: moved"));
+        EXPECT_TRUE(read_file(old_file).empty());
+    }
+
+    // Test 3: assigning into a moved-from logger revives it, and each logger keeps its own file
+    {
+        const auto first_file = unique_file();
+        const auto second_file = unique_file();
+        logcoe::logger other("other");
+        other.disable_console_output();
+        logcoe::logger kept("kept");
+        {
+            logcoe::logger first("first");
+            logcoe::logger second("second");
+            first.disable_console_output();
+            second.disable_console_output();
+            ASSERT_TRUE(first.set_file_output(first_file).has_value());
+            ASSERT_TRUE(second.set_file_output(second_file).has_value());
+
+            kept = std::move(first);
+            first = std::move(second);
+            kept.info("from kept");
+            first.info("from revived");
+
+            EXPECT_TRUE(is_in_use(other.set_file_output(first_file)));
+            EXPECT_TRUE(is_in_use(other.set_file_output(second_file)));
+        }
+
+        EXPECT_TRUE(read_file(first_file).contains("[first]: from kept"));
+        EXPECT_TRUE(read_file(second_file).contains("[second]: from revived"));
+        EXPECT_TRUE(other.set_file_output(second_file).has_value());
+        EXPECT_TRUE(is_in_use(other.set_file_output(first_file)));
+    }
+
+    // Test 4: moving a moved-from logger makes the target a no-op and releases its file
+    {
+        const auto file = unique_file();
+        logcoe::logger from("from");
+        logcoe::logger to(std::move(from));
+        logcoe::logger target("target");
+        target.disable_console_output();
+        ASSERT_TRUE(target.set_file_output(file).has_value());
+
+        target = std::move(from);
+        logcoe::logger constructed(std::move(from));
+
+        EXPECT_FALSE(target.is_enabled(logcoe::log_level::error));
+        EXPECT_FALSE(constructed.is_enabled(logcoe::log_level::error));
+        EXPECT_TRUE(to.set_file_output(file).has_value());
+    }
+
+    // Test 5: the time format and both levels move with the logger
+    {
+        m_test_stream.str("");
+        logcoe::logger source("source");
+        source.set_console_output(m_test_stream);
+        ASSERT_TRUE(source.set_time_format("moved-format").has_value());
+        source.set_log_level(logcoe::log_level::warning);
+        source.set_log_level(logcoe::log_level::error, logcoe::log_output::file);
+
+        logcoe::logger target(std::move(source));
+        target.warning("kept");
+
+        EXPECT_EQ(target.get_log_level(logcoe::log_output::console), logcoe::log_level::warning);
+        EXPECT_EQ(target.get_log_level(logcoe::log_output::file), logcoe::log_level::error);
+        EXPECT_TRUE(m_test_stream.str().contains("[moved-format] [WARNING] [source]: kept"));
+    }
+}
+
+//==============================================================================
+//                        Independent Loggers
+//==============================================================================
+
+TEST_F(LogcoeTests, LibrariesAndGame)
+{
+    // Test 1: 2 library loggers and a game logger each keep their own tag, level, stream and file
+    {
+        std::stringstream stream_a;
+        std::stringstream stream_b;
+        std::stringstream stream_game;
+        const auto file_a = unique_file();
+        const auto file_b = unique_file();
+        const auto file_game = unique_file();
+        logcoe::logger lib_a("libA");
+        logcoe::logger lib_b("libB");
+        logcoe::logger game("game");
+        lib_a.set_console_output(stream_a);
+        lib_b.set_console_output(stream_b);
+        game.set_console_output(stream_game);
+        lib_a.set_log_level(logcoe::log_level::error);
+        lib_b.set_log_level(logcoe::log_level::warning);
+        game.set_log_level(logcoe::log_level::debug);
+        ASSERT_TRUE(lib_a.set_file_output(file_a).has_value());
+        ASSERT_TRUE(lib_b.set_file_output(file_b).has_value());
+        ASSERT_TRUE(game.set_file_output(file_game).has_value());
+
+        for (auto *log : {&lib_a, &lib_b, &game})
+        {
+            log->debug("d");
+            log->warning("w");
+            log->error("e");
+        }
+        lib_a.disable_file_output();
+        lib_b.disable_file_output();
+        game.disable_file_output();
+
+        EXPECT_FALSE(stream_a.str().contains("[WARNING]"));
+        EXPECT_TRUE(stream_a.str().contains("[ERROR] [libA]: e"));
+        EXPECT_FALSE(stream_b.str().contains("[DEBUG]"));
+        EXPECT_TRUE(stream_b.str().contains("[WARNING] [libB]: w"));
+        EXPECT_TRUE(stream_game.str().contains("[DEBUG] [game]: d"));
+        EXPECT_FALSE(stream_game.str().contains("libA"));
+        EXPECT_FALSE(read_file(file_a).contains("[WARNING]"));
+        EXPECT_TRUE(read_file(file_a).contains("[libA]"));
+        EXPECT_TRUE(read_file(file_b).contains("[WARNING] [libB]: w"));
+        EXPECT_FALSE(read_file(file_b).contains("[DEBUG]"));
+        EXPECT_TRUE(read_file(file_game).contains("[DEBUG] [game]: d"));
+        EXPECT_FALSE(read_file(file_game).contains("libB"));
+    }
+}
+
+//==============================================================================
+//                        File In Use
+//==============================================================================
+
+TEST_F(LogcoeTests, FileInUse)
+{
+    // Test 1: a held path is refused with an ERROR line, and both files keep their lines
+    {
+        const auto file_a = unique_file();
+        const auto file_b = unique_file();
+        logcoe::logger a("a");
+        logcoe::logger b("b");
+        a.disable_console_output();
+        b.set_console_output(m_test_stream);
+        ASSERT_TRUE(a.set_file_output(file_a).has_value());
+        ASSERT_TRUE(b.set_file_output(file_b).has_value());
+        a.info("from a");
+        b.info("before");
+
+        EXPECT_TRUE(is_in_use(b.set_file_output(file_a)));
+        b.info("after");
+
+        EXPECT_TRUE(m_test_stream.str().contains("[logcoe] ERROR: Log file already in use: " + file_a));
+        EXPECT_TRUE(read_file(file_a).contains("from a"));
+        EXPECT_FALSE(read_file(file_a).contains("already in use"));
+        EXPECT_TRUE(read_file(file_b).contains("before"));
+        EXPECT_TRUE(read_file(file_b).contains("after"));
+    }
+
+    // Test 2: a relative path taken before the file exists matches the absolute one
+    {
+        const auto file = unique_file();
+        logcoe::logger a("a");
+        logcoe::logger b("b");
+        a.disable_console_output();
+        b.disable_console_output();
+        ASSERT_FALSE(std::filesystem::exists(file));
+        ASSERT_TRUE(a.set_file_output(file).has_value());
+
+        EXPECT_TRUE(is_in_use(b.set_file_output(std::filesystem::absolute(file).string())));
+        EXPECT_TRUE(is_in_use(b.set_file_output("./" + file)));
+    }
+}
+
+TEST_F(LogcoeTests, FileInUseThroughSymlink)
+{
+    // Test 1: a symlink to a held file is refused and the file keeps its lines
+    {
+        const auto file = unique_file();
+        const auto link = unique_file();
+        logcoe::logger a("a");
+        logcoe::logger b("b");
+        a.disable_console_output();
+        b.disable_console_output();
+        ASSERT_TRUE(a.set_file_output(file).has_value());
+        a.info("from a");
+        std::error_code ec;
+        std::filesystem::create_symlink(file, link, ec);
+        if (ec) GTEST_SKIP() << "Can't create symlinks here: " << ec.message();
+
+        EXPECT_TRUE(is_in_use(b.set_file_output(link)));
+        EXPECT_TRUE(read_file(file).contains("from a"));
+    }
+
+    // Test 2: a file opened through a symlink with no target yet holds the target
+    {
+        const auto file = unique_file();
+        const auto link = unique_file();
+        logcoe::logger a("a");
+        logcoe::logger b("b");
+        a.disable_console_output();
+        b.disable_console_output();
+        std::error_code ec;
+        std::filesystem::create_symlink(file, link, ec);
+        if (ec) GTEST_SKIP() << "Can't create symlinks here: " << ec.message();
+        ASSERT_TRUE(a.set_file_output(link).has_value());
+
+        EXPECT_TRUE(is_in_use(b.set_file_output(file)));
+        EXPECT_TRUE(a.set_file_output(link).has_value());
+    }
+
+    // Test 3: a symlink that points at itself fails to open
+    {
+        const auto link = unique_file();
+        logcoe::logger log("lib");
+        log.disable_console_output();
+        std::error_code ec;
+        std::filesystem::create_symlink(link, link, ec);
+        if (ec) GTEST_SKIP() << "Can't create symlinks here: " << ec.message();
+
+        auto result = log.set_file_output(link);
+
+        ASSERT_FALSE(result.has_value());
+        EXPECT_EQ(result.error(), logcoe::error_reason::file_open_failure);
+    }
+}
+
+//==============================================================================
+//                        Releasing A File
+//==============================================================================
+
+TEST_F(LogcoeTests, ReleaseFile)
+{
+    logcoe::logger other("other");
+    other.disable_console_output();
+
+    // Test 1: setting the logger's own path again works and keeps it held
+    {
+        const auto file = unique_file();
+        logcoe::logger log("lib");
+        log.disable_console_output();
+        ASSERT_TRUE(log.set_file_output(file).has_value());
+
+        EXPECT_TRUE(log.set_file_output(file).has_value());
+        EXPECT_TRUE(log.set_file_output(std::filesystem::absolute(file).string()).has_value());
+        EXPECT_TRUE(is_in_use(other.set_file_output(file)));
+    }
+
+    // Test 2: destroying the logger releases the path
+    {
+        const auto file = unique_file();
+        {
+            logcoe::logger log("lib");
+            log.disable_console_output();
+            ASSERT_TRUE(log.set_file_output(file).has_value());
+        }
+
+        EXPECT_TRUE(other.set_file_output(file).has_value());
+        other.disable_file_output();
+    }
+
+    // Test 3: move assignment releases the old path and keeps the moved one held
+    {
+        const auto old_file = unique_file();
+        const auto new_file = unique_file();
+        logcoe::logger target("target");
+        logcoe::logger source("source");
+        target.disable_console_output();
+        source.disable_console_output();
+        ASSERT_TRUE(target.set_file_output(old_file).has_value());
+        ASSERT_TRUE(source.set_file_output(new_file).has_value());
+
+        target = std::move(source);
+
+        EXPECT_TRUE(is_in_use(other.set_file_output(new_file)));
+        EXPECT_TRUE(other.set_file_output(old_file).has_value());
+        other.disable_file_output();
+    }
+
+    // Test 4: a moved-from logger doesn't release the file it gave away
+    {
+        const auto file = unique_file();
+        auto source = std::make_unique<logcoe::logger>("source");
+        source->disable_console_output();
+        ASSERT_TRUE(source->set_file_output(file).has_value());
+        logcoe::logger target(std::move(*source));
+
+        source->disable_file_output();
+        source.reset();
+        target.info("still open");
+
+        EXPECT_TRUE(is_in_use(other.set_file_output(file)));
+        EXPECT_TRUE(read_file(file).contains("still open"));
+    }
+
+    // Test 5: disable_file_output releases the path, and asking for it again is checked
+    {
+        const auto file = unique_file();
+        logcoe::logger log("lib");
+        log.disable_console_output();
+        ASSERT_TRUE(log.set_file_output(file).has_value());
+
+        log.disable_file_output();
+
+        EXPECT_TRUE(other.set_file_output(file).has_value());
+        EXPECT_TRUE(is_in_use(log.set_file_output(file)));
+        other.disable_file_output();
+    }
+
+    // Test 6: changing the path releases the old one
+    {
+        const auto old_file = unique_file();
+        const auto new_file = unique_file();
+        logcoe::logger log("lib");
+        log.disable_console_output();
+        ASSERT_TRUE(log.set_file_output(old_file).has_value());
+
+        ASSERT_TRUE(log.set_file_output(new_file).has_value());
+
+        EXPECT_TRUE(other.set_file_output(old_file).has_value());
+        EXPECT_TRUE(is_in_use(other.set_file_output(new_file)));
+        other.disable_file_output();
+    }
+
+    // Test 7: an open failure releases the old path and doesn't hold the failed one
+    {
+        const auto file = unique_file();
+        const auto parent = unique_file();
+        std::ofstream(parent) << '\n';
+        const std::string bad_path = parent + "/test.log";
+        logcoe::logger log("lib");
+        log.disable_console_output();
+        ASSERT_TRUE(log.set_file_output(file).has_value());
+
+        ASSERT_FALSE(log.set_file_output(bad_path).has_value());
+
+        auto result = other.set_file_output(bad_path);
+        ASSERT_FALSE(result.has_value());
+        EXPECT_EQ(result.error(), logcoe::error_reason::file_open_failure);
+        EXPECT_TRUE(other.set_file_output(file).has_value());
+        EXPECT_TRUE(is_in_use(log.set_file_output(file)));
     }
 }

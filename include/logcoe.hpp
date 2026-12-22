@@ -4,7 +4,9 @@
 #include <concepts>
 #include <cstddef>
 #include <expected>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <iosfwd>
 #include <string>
 #include <string_view>
@@ -32,35 +34,8 @@ namespace logcoe
     {
         file_open_failure,
         invalid_time_format,
-        not_initialized
+        file_in_use
     };
-
-    void initialize(log_level level = log_level::debug,
-                    const std::string &default_source = "",
-                    bool enable_console = true,
-                    bool enable_file = false,
-                    const std::string &filename = "logcoe.log");
-    void shutdown();
-
-    void set_log_level(log_level level);
-    void set_log_level(log_level level, log_output target);
-    void set_console_output(std::ostream &stream);
-    [[nodiscard]] std::expected<void, error_reason> set_file_output(const std::string &filename);
-    void disable_console_output();
-    void disable_file_output();
-    [[nodiscard]] std::expected<void, error_reason> set_time_format(const std::string &format);
-
-    [[nodiscard]] bool is_initialized();
-    // The lower of the console and file levels
-    [[nodiscard]] log_level get_log_level();
-    [[nodiscard]] log_level get_log_level(log_output target);
-    // True if at least one enabled output accepts the level
-    [[nodiscard]] bool is_enabled(log_level level);
-
-    void debug(std::string_view message);
-    void info(std::string_view message);
-    void warning(std::string_view message);
-    void error(std::string_view message);
 
     namespace internal
     {
@@ -134,36 +109,87 @@ namespace logcoe
         };
     } // namespace internal
 
-    template <typename... args_t>
-        requires(sizeof...(args_t) > 0)
-    void debug(internal::checked_format<std::type_identity_t<args_t>...> fmt, args_t &&...args)
+    class logger
     {
-        if (!is_enabled(log_level::debug)) return;
-        debug(std::format(fmt.value, std::forward<args_t>(args)...));
-    }
+        std::ofstream m_file_stream;
+        std::filesystem::path m_file_key;
+        std::string m_tag;
+        std::string m_time_format = "%d/%m/%Y__%H:%M:%S";
+        std::ostream *m_console_stream = nullptr;
+        log_level m_console_level = log_level::debug;
+        log_level m_file_level = log_level::debug;
+        bool m_is_moved_from = false;
 
-    template <typename... args_t>
-        requires(sizeof...(args_t) > 0)
-    void info(internal::checked_format<std::type_identity_t<args_t>...> fmt, args_t &&...args)
-    {
-        if (!is_enabled(log_level::info)) return;
-        info(std::format(fmt.value, std::forward<args_t>(args)...));
-    }
+        // The private helpers expect the global mutex to be held
+        [[nodiscard]] bool console_accepts(log_level level) const;
+        [[nodiscard]] bool file_accepts(log_level level) const;
+        void write_to_outputs(const std::string &formatted_message, log_level level);
+        void log(log_level level, std::string_view message);
+        [[nodiscard]] std::expected<void, error_reason> open_file(const std::string &filename);
+        void close_file();
 
-    template <typename... args_t>
-        requires(sizeof...(args_t) > 0)
-    void warning(internal::checked_format<std::type_identity_t<args_t>...> fmt, args_t &&...args)
-    {
-        if (!is_enabled(log_level::warning)) return;
-        warning(std::format(fmt.value, std::forward<args_t>(args)...));
-    }
+    public:
+        explicit logger(std::string tag);
+        ~logger();
+        logger(const logger &) = delete;
+        logger &operator=(const logger &) = delete;
+        logger(logger &&other) noexcept;
+        logger &operator=(logger &&other) noexcept;
 
-    template <typename... args_t>
-        requires(sizeof...(args_t) > 0)
-    void error(internal::checked_format<std::type_identity_t<args_t>...> fmt, args_t &&...args)
-    {
-        if (!is_enabled(log_level::error)) return;
-        error(std::format(fmt.value, std::forward<args_t>(args)...));
-    }
+        void set_log_level(log_level level);
+        void set_log_level(log_level level, log_output target);
+        void set_console_output(std::ostream &stream);
+        // Creates missing parent directories. Fails with file_in_use when another logger holds the file.
+        // Misses hard links, and names that differ only in case on a case-insensitive file system
+        [[nodiscard]] std::expected<void, error_reason> set_file_output(const std::string &filename);
+        void disable_console_output();
+        void disable_file_output();
+        [[nodiscard]] std::expected<void, error_reason> set_time_format(const std::string &format);
+
+        // The lower of the console and file levels
+        [[nodiscard]] log_level get_log_level() const;
+        [[nodiscard]] log_level get_log_level(log_output target) const;
+        // The resolved absolute path of the open log file, empty when file output is off
+        [[nodiscard]] std::filesystem::path get_file_path() const;
+        // True if at least one enabled output accepts the level
+        [[nodiscard]] bool is_enabled(log_level level) const;
+
+        void debug(std::string_view message);
+        void info(std::string_view message);
+        void warning(std::string_view message);
+        void error(std::string_view message);
+
+        template <typename... args_t>
+            requires(sizeof...(args_t) > 0)
+        void debug(internal::checked_format<std::type_identity_t<args_t>...> fmt, args_t &&...args)
+        {
+            if (!is_enabled(log_level::debug)) return;
+            debug(std::format(fmt.value, std::forward<args_t>(args)...));
+        }
+
+        template <typename... args_t>
+            requires(sizeof...(args_t) > 0)
+        void info(internal::checked_format<std::type_identity_t<args_t>...> fmt, args_t &&...args)
+        {
+            if (!is_enabled(log_level::info)) return;
+            info(std::format(fmt.value, std::forward<args_t>(args)...));
+        }
+
+        template <typename... args_t>
+            requires(sizeof...(args_t) > 0)
+        void warning(internal::checked_format<std::type_identity_t<args_t>...> fmt, args_t &&...args)
+        {
+            if (!is_enabled(log_level::warning)) return;
+            warning(std::format(fmt.value, std::forward<args_t>(args)...));
+        }
+
+        template <typename... args_t>
+            requires(sizeof...(args_t) > 0)
+        void error(internal::checked_format<std::type_identity_t<args_t>...> fmt, args_t &&...args)
+        {
+            if (!is_enabled(log_level::error)) return;
+            error(std::format(fmt.value, std::forward<args_t>(args)...));
+        }
+    };
 
 } // namespace logcoe

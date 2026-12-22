@@ -2,7 +2,6 @@ add_executable(logcoe_tests
     main.cpp
     $<$<NOT:${logcoe_is_stripped}>:logcoe_tests.cpp>
     $<$<NOT:${logcoe_is_stripped}>:logcoe_thread_tests.cpp>
-    $<$<NOT:${logcoe_is_stripped}>:logcoe_error_handling_tests.cpp>
     $<${logcoe_is_stripped}:logcoe_strip_tests.cpp>
 )
 

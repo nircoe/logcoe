@@ -2,285 +2,201 @@
 
 ## Overview
 
-logcoe is a thread-safe logging library. The public API is a set of free functions. The implementation is free
-functions and static state inside an anonymous namespace, so the header exposes none of them.
+The public API is the `logcoe::logger` class and a few enums.
 
 ## Component Architecture
 
+<div align="center"><table><tr><td align="left">
+
 ```
-                                        ┌─────────────────────────────────────┐
-                                        │           User Application          │
-                                        │            (Client Code)            │
-                                        └──────────────────┬──────────────────┘
-                                                           │
-                                        ┌──────────────────▼──────────────────┐
-                                        │              logcoe API             │
-                                        │     (Public Interface Functions)    │
-                                        └──────────────────┬──────────────────┘
-                                                           │
-                                        ┌──────────────────▼──────────────────┐
-                                        │    Anonymous Namespace (Internal)   │
-                                        │       (Free Functions & State)      │
-                                        │                                     │
-                                        │  ┌─────────────┬─────────────────┐  │
-                                        │  │    Mutex    │  Output Streams │  │
-                                        │  │ Protection  │   Management    │  │
-                                        │  └─────────────┴─────────────────┘  │
-                                        │  ┌─────────────┬─────────────────┐  │
-                                        │  │  Log Level  │   Timestamp     │  │
-                                        │  │  Filtering  │   Formatting    │  │
-                                        │  └─────────────┴─────────────────┘  │
-                                        └─────────────────────────────────────┘
+┌─────────────────────────────────────┐
+│           User Application          │
+└──────────────────┬──────────────────┘
+                   │
+┌──────────────────▼──────────────────┐
+│           logcoe::logger            │
+│  tag, levels, console, file, time   │
+│          format per logger          │
+└──────────────────┬──────────────────┘
+                   │
+┌──────────────────▼──────────────────┐
+│     Shared by all loggers           │
+│     one mutex, log file paths       │
+└─────────────────────────────────────┘
 ```
+
+</td></tr></table></div>
 
 ## Core Components
 
-### Public API Layer
-- File: `include/logcoe.hpp`
-- Purpose: the interface client code calls
-- Function-based API. The one type in `logcoe::internal`, `checked_format`, checks format strings
-- Single public header
-- Format calls are header templates, see [Format-style Calls](#format-style-calls)
-- The other functions forward to the anonymous-namespace implementation
+### Public API Layer (`include/logcoe.hpp`)
 
-### Internal Implementation (Anonymous Namespace)
-- File: `src/logcoe.cpp` (anonymous namespace)
-- Purpose: all logging logic and state
-- Free functions with internal linkage through namespace scope
+The one type in `logcoe::internal`, `checked_format`, checks format strings.\
+Format calls are header templates, see [Format-style Calls](#format-style-calls).
 
-#### Thread Safety Manager
-```cpp
-std::mutex g_mutex;
-```
-- Guards all state variables and operations
+### Implementation (`src/logcoe.cpp`)
 
-#### State Management
-```cpp
-log_level g_console_level = log_level::none;
-log_level g_file_level = log_level::none;
-bool g_use_file = false;
-bool g_use_console = true;
-std::string g_time_format = "%d/%m/%Y__%H:%M:%S";
-```
-- Current logger configuration, can be changed at runtime
-- The block above is partial. `g_init_counter` (`unsigned int`) counts `initialize` calls and
-  `g_default_source` (`std::string`) holds the default source
+Each logger holds its state as private members of `logger`: tag, console stream, file stream, reserved path,
+a level per output, the time format and a moved-from flag.\
+Private members do the writing and the file handling, and expect the mutex to be held.\
+Helpers that need no logger are free functions in an anonymous namespace.
 
-#### Output Stream Management
-```cpp
-std::string g_filename = "logcoe.log";
-std::ofstream g_file_stream;
-std::ostream *g_console_stream = &std::cout;
-```
-- File output: the `std::ofstream` is opened and closed by `initialize`, `set_file_output`, `disable_file_output` and
-  `shutdown`
-- Console output: configurable stream, `std::cout` by default
+Two things are shared by all loggers: a mutex and the set of log file paths in use.\
+Both are created on first use and never destroyed, so a logger destroyed late in program exit still has them.
+
+### Logger Lifetime
+
+- A new logger logs to `std::cout` at `debug`, with file output off.
+- Copying is deleted.\
+  Moving transfers the whole logger, including its file.
+- A moved-from logger does nothing.\
+  `set_file_output` and `set_time_format` return success,
+  `get_log_level` returns `none`, `get_file_path` returns an empty path and `is_enabled` returns `false`.
+- The destructor closes the file and releases its path.\
+  It does not touch the console stream.
+- A stream passed to `set_console_output` is not owned.\
+  It must outlive the logging that uses it.
 
 ## Data Flow
 
-### 1. Initialization Process
+### 1. Logging Process
 
-Each `initialize` call raises `g_init_counter`. Only the first call runs the steps below, later calls log
-`[logcoe] Already initialized, ignoring new configurations`. `shutdown` lowers the counter and only the call that
-brings it to 0 closes the streams and resets the state.
+`debug`, `info`, `warning` and `error` with a plain message lock the mutex for the whole call.\
+They build the line with its timestamp, level and tag, then write it to the console and to the file.\
+Each output gets the line only if it is enabled and the level passes, and is flushed after the write.
 
+### 2. Setting a Log File
 ```
-initialize() called
+logger.set_file_output(filename) called
     ↓
 Acquire mutex lock
     ↓
-Set configuration parameters
+Build a default name if filename is empty
     ↓
-Set console stream pointer
+Resolve the path to its canonical form
     ↓
-Open file stream (if enabled)
+Another logger holds it? yes: return file_in_use, nothing changes
     ↓
-Write initialization message
+Close the current file
+    ↓
+Create missing parent directories and open the new file
+    ↓
+Release the old path, reserve the new one
     ↓
 Release mutex lock
 ```
 
-### 2. Logging Process
-```
-debug/info/warning/error() called
-    ↓
-log() internal function
-    ↓
-Acquire mutex lock
-    ↓
-Generate timestamp
-    ↓
-Format message with metadata
-    ↓
-write_to_outputs()
-    ↓
-Write to console (if enabled and the level passes)
-    ↓
-Write to file (if enabled and the level passes)
-    ↓
-Flush each stream written to
-    ↓
-Release mutex lock
-```
+## Log File Paths
 
-### 3. Configuration Changes
-```
-set_log_level/set_file_output/etc() called
-    ↓
-Acquire mutex lock
-    ↓
-Flush existing streams (output changes only)
-    ↓
-Update configuration
-    ↓
-Reinitialize streams (if needed)
-    ↓
-Release mutex lock
-```
+No two loggers can write to the same file.\
+Paths are compared in canonical form, so a relative path, an absolute path and a symlink to one file match.\
+A relative path is resolved against the current directory at the time of the call.
+
+The check misses hard links, and names that differ only in case on a case-insensitive file system.
+
+A path is released when its logger is destroyed, calls `disable_file_output` or switches to another file,
+also when opening the new one fails.\
+Setting a logger's own path again is allowed and truncates the file.
+
+`get_file_path` returns the canonical form of the open file, so it stays valid if the current directory changes.\
+It is empty when file output is off.
+
+An empty filename gives `logcoe_<tag>_<time>.log`, for example `logcoe_net_2026-10-09_14-30-00.log`.\
+If that name is in use or the file already exists, `_2`, `_3` and so on is added before `.log`.\
+Characters in the tag other than letters, digits, `-` and `_` become `_`, and an empty tag is left out.\
+The time in the name does not depend on `set_time_format`.
 
 ## Thread Safety Implementation
 
-- Single global mutex: `std::mutex g_mutex`
-- Lock scope: every compiled function holds the lock for its entire duration. A format call that is not filtered
-  locks twice, see [Format-style Calls](#format-style-calls)
-
-### Thread Safety Guarantees
-1. Configuration consistency: all threads see consistent logger state
-2. Message integrity: log messages are not interleaved
-3. Stream safety: no concurrent access to output streams
-4. Atomic updates: configuration changes are atomic
+- One global mutex covers all loggers, so their lines do not interleave on a shared console stream
+- Calls that read or change logger state hold it for their whole duration.\
+  A format call that is not filtered locks twice, see [Format-style Calls](#format-style-calls)
+- Moving or destroying a logger while another thread uses that logger is not safe
 
 ## Cross-Platform Considerations
 
 ### Time Formatting
-```cpp
-std::time_t time_t_now = std::chrono::system_clock::to_time_t(now);
-std::tm tm_now;
-#ifdef _WIN32
-    localtime_s(&tm_now, &time_t_now);
-#else
-    localtime_r(&time_t_now, &tm_now);
-#endif
-```
-- Windows: `localtime_s`
-- Linux and macOS: `localtime_r`
-- Both are the thread-safe variants
+Local time comes from `localtime_s` on Windows and `localtime_r` on Linux and macOS, the thread-safe variants.
 
 ### File System Operations
-- Paths are handled with `std::filesystem`
-- `initialize` creates missing parent directories and deletes an existing file at the path
-- `set_file_output` opens the file for writing, which truncates an existing file
-- With the default filename `logcoe.log`, `initialize` uses a timestamped name like `logcoe_2026-10-09_14-30-00.log`
-- An empty filename does the same, in `initialize` and in `set_file_output`
-- The timestamped name does not depend on `set_time_format`
-- File permissions are the OS defaults
+- `set_file_output` creates missing parent directories and truncates an existing file
 
 ### Build System Integration
-- CMake: usable through FetchContent
-- Language standard: C++23
 - The `logcoe` target requires `cxx_std_23` as an `INTERFACE` compile feature, so consumers that link it get C++23
 - Library type: static
-- Warnings are errors (`-Werror -Wall -Wextra -Wpedantic`, `/W4 /WX` on MSVC)
 
 ## Build Stripping
 
-Stripping is opt-in. `LOGCOE_STRIP_CONFIGS` is a CMake list of configs, empty by default. For each listed config
-CMake defines `LOGCOE_STRIP` privately on the `logcoe` target, using a per-config generator expression, so
-multi-config generators strip only the listed configs.
+For each config in `LOGCOE_STRIP_CONFIGS`, CMake defines `LOGCOE_STRIP` privately on the `logcoe` target.\
+It uses a per-config generator expression, so multi-config generators strip only the listed configs.
 
-Under `LOGCOE_STRIP`, the whole anonymous-namespace implementation is compiled out with `#ifndef LOGCOE_STRIP`, so a
-stripped build carries none of its code or state. The public `logcoe::` functions in `src/logcoe.cpp` switch to a
-separate `#ifdef LOGCOE_STRIP` branch of no-op stubs, so call sites compile unchanged.
-
-Six stubs return a fixed value because there is no state left to report:
-- `is_initialized()` and `is_enabled(level)` return `false`
-- `get_log_level()` and `get_log_level(target)` return `log_level::none`
-- `set_file_output()` and `set_time_format()` return success, and no file is ever created
-
-In a stripped build the `std::expected` setters always return success. `is_initialized()` and `is_enabled()` return
-`false`, so code inside `if (is_enabled(level))` does not run, and code inside `if (!is_initialized())` does.
-
-## Memory Management
-
-### Static Storage
-- Lifetime: all state is stored in static variables
-- Activation: state becomes live on the first `initialize()`
-- Cleanup: `shutdown()` closes the file and resets the state when the init counter reaches 0
-
-### Resource Management
-- File streams: RAII through `std::ofstream`
+Under `LOGCOE_STRIP` the implementation is compiled out, so a stripped build carries none of its code or shared state.\
+The data members stay, because `logcoe.hpp` is the same in every config.\
+The `logger` members switch to no-op stubs, so call sites compile unchanged.\
+What each member returns is listed in the [README](../README.md#stripping-logging).
 
 ## Log Level Filtering
 
-### Level Hierarchy
-```
-debug (0) < info (1) < warning (2) < error (3) < none (4)
-```
-
-```cpp
-bool console_accepts(log_level level) { return g_use_console && g_console_stream && level >= g_console_level; }
-bool file_accepts(log_level level) { return g_use_file && level >= g_file_level; }
-```
-
-- Console and file each have their own level, compared by enum order
-- `write_to_outputs()` and `is_enabled` share these two checks
-- `write_to_outputs()` runs them after the message is formatted. Each output drops what is below its level
+- Console and file each have a level, compared by enum order (`debug` lowest, `none` highest)
+- `set_log_level(level)` sets both, `set_log_level(level, target)` sets one
+- `is_enabled(log_level::none)` is `false`
+- Filtering happens after the message line is built, each output drops what is below its level
 
 ### Format-style Calls
 ```
-info(fmt, args...)  (header template)
+logger.info(fmt, args...)  (header template)
     ↓
 !is_enabled(log_level::info)?  yes: return, std::format is skipped
     ↓
 std::format(fmt, args...)
     ↓
-info(message)  (the Logging Process above)
+info(message)  (see Logging Process)
 ```
 
 - The `debug`, `info`, `warning` and `error` overloads that take arguments are templates in `logcoe.hpp`
-- Their first parameter is `internal::checked_format`. It holds a `std::format_string`, which checks the format string
-  at compile time, and it also rejects a string that leaves an argument unused. Without that, `info("msg", "source")`
-  would compile and drop `"source"`
-- A `checked_format` can also be built from a `std::format_string`, which is not checked again. That lets a wrapper
-  forward its own format string
-- `is_enabled` is `true` only after `initialize`, when an enabled output accepts the level
-- `is_enabled` and the plain-string function each lock `g_mutex`, one after the other, never nested
-- `std::format` runs in the caller's thread outside `g_mutex`. A user `std::formatter` that throws propagates out of
-  the call, the only way the API can throw
-- The levels or outputs can change between the two locks. A message can then be formatted and still filtered in
-  `write_to_outputs()`
+- A message passed alone is logged as is, braces included, and can be built at runtime
+- Their first parameter is `internal::checked_format`.\
+  It holds a `std::format_string`, which checks the format string at compile time, and it also rejects a string
+  that leaves an argument unused.\
+  Without that, `info("connected", "net")` would compile and drop `"net"`
+- A `checked_format` can also be built from a `std::format_string`, which is not checked again.\
+  That lets a wrapper forward its own format string
+- `is_enabled` and the plain-string function each lock the mutex, one after the other, never nested
+- `std::format` runs in the caller's thread outside the mutex.\
+  A user `std::formatter` that throws propagates out of the call
+- The levels or outputs can change between the two locks.\
+  A message can then be formatted and still filtered in `write_to_outputs()`
+- A filtered call still evaluates its arguments, so use `is_enabled` to skip building expensive ones:
+  ```cpp
+  if (log.is_enabled(logcoe::log_level::debug))
+      log.debug(dump_state());
+  ```
 
 ## Message Formatting
 
 ### Format Structure
 ```
-[timestamp] [LEVEL] [source]: <message>
+[timestamp] [LEVEL] [tag]: <message>
 ```
 
-- Timestamp: `strftime` format, configurable
+- Timestamp: `strftime` format, set per logger, `%d/%m/%Y__%H:%M:%S` by default
 - Level: string form of `log_level`
-- Source: the default source from `initialize`, left out with its brackets when empty
+- Tag: the string given to the logger's constructor, left out with its brackets when empty
 - Message: the text passed by the caller
 
 ## Error Handling
 
-### Stream Failures
-- File open errors: logged to the outputs and file output is disabled.
-  `set_file_output` returns `error_reason::file_open_failure`
+- `file_open_failure`: the file could not be opened.\
+  File output is disabled, the previous file is already closed, and the error is logged to the console
+- `file_in_use`: another logger holds the file.\
+  The logger keeps its current outputs and logs the error
+- `invalid_time_format`: the current format is kept and the error is logged.\
+  A format that formats to an empty string is invalid
 - Write failures: ignored silently
-- Invalid time format: the current format is kept and an error is logged.
-  `set_time_format` returns `error_reason::invalid_time_format`. A format that formats to an empty string
-  is invalid
-- Not initialized: `set_file_output` and `set_time_format` do nothing and return
-  `error_reason::not_initialized`
-- `[logcoe] ERROR` messages are logged at `error`, other `[logcoe]` messages at `info`
-
-### Exception Safety
-- The API reports failures through return values and does not throw by design
-- The mutex keeps state consistent when an operation fails
+- `[logcoe] ERROR` messages are logged at `error` to the outputs of the logger that failed
 
 ## Performance Characteristics
 
-- One global mutex serializes all calls. Building the log line and I/O run under it, the `std::format` of a
-  format call does not
+- One global mutex serializes the calls of all loggers.\
+  Building the log line and I/O run under it, the `std::format` of a format call does not
 - Every logged message is flushed
