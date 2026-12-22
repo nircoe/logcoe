@@ -4,9 +4,10 @@
 #include <concepts>
 #include <cstddef>
 #include <expected>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <iosfwd>
-#include <memory>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -110,8 +111,22 @@ namespace logcoe
 
     class logger
     {
-        struct impl;
-        std::unique_ptr<impl> m_impl;
+        std::ofstream m_file_stream;
+        std::filesystem::path m_file_key;
+        std::string m_tag;
+        std::string m_time_format = "%d/%m/%Y__%H:%M:%S";
+        std::ostream *m_console_stream = nullptr;
+        log_level m_console_level = log_level::debug;
+        log_level m_file_level = log_level::debug;
+        bool m_is_moved_from = false;
+
+        // The private helpers expect the global mutex to be held
+        [[nodiscard]] bool console_accepts(log_level level) const;
+        [[nodiscard]] bool file_accepts(log_level level) const;
+        void write_to_outputs(const std::string &formatted_message, log_level level);
+        void log(log_level level, std::string_view message);
+        [[nodiscard]] std::expected<void, error_reason> open_file(const std::string &filename);
+        void close_file();
 
     public:
         explicit logger(std::string tag);
@@ -134,6 +149,8 @@ namespace logcoe
         // The lower of the console and file levels
         [[nodiscard]] log_level get_log_level() const;
         [[nodiscard]] log_level get_log_level(log_output target) const;
+        // The resolved absolute path of the open log file, empty when file output is off
+        [[nodiscard]] std::filesystem::path get_file_path() const;
         // True if at least one enabled output accepts the level
         [[nodiscard]] bool is_enabled(log_level level) const;
 

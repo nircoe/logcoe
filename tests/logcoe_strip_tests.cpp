@@ -67,6 +67,7 @@ TEST_F(LogcoeStripTests, Logger)
 
         EXPECT_TRUE(log.set_file_output(m_test_filename).has_value());
         EXPECT_TRUE(log.set_time_format("bogus").has_value());
+        EXPECT_TRUE(log.get_file_path().empty());
         log.disable_file_output();
 
         EXPECT_FALSE(std::filesystem::exists(m_test_filename));

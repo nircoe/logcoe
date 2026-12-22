@@ -2,8 +2,7 @@
 
 ## Overview
 
-The public API is the `logcoe::logger` class and a few enums.\
-A logger holds a pointer to its implementation, so the header exposes none of the state.
+The public API is the `logcoe::logger` class and a few enums.
 
 ## Component Architecture
 
@@ -37,9 +36,10 @@ Format calls are header templates, see [Format-style Calls](#format-style-calls)
 
 ### Implementation (`src/logcoe.cpp`)
 
-The logic is free functions with internal linkage in an anonymous namespace.\
-They work on a per-logger state: tag, console stream, file stream, a level per output and the time format.\
-The log file path check and reservation are in `logger::set_file_output`.
+Each logger holds its state as private members of `logger`: tag, console stream, file stream, reserved path,
+a level per output, the time format and a moved-from flag.\
+Private members do the writing and the file handling, and expect the mutex to be held.\
+Helpers that need no logger are free functions in an anonymous namespace.
 
 Two things are shared by all loggers: a mutex and the set of log file paths in use.\
 Both are created on first use and never destroyed, so a logger destroyed late in program exit still has them.
@@ -51,7 +51,7 @@ Both are created on first use and never destroyed, so a logger destroyed late in
   Moving transfers the whole logger, including its file.
 - A moved-from logger does nothing.\
   `set_file_output` and `set_time_format` return success,
-  `get_log_level` returns `none` and `is_enabled` returns `false`.
+  `get_log_level` returns `none`, `get_file_path` returns an empty path and `is_enabled` returns `false`.
 - The destructor closes the file and releases its path.\
   It does not touch the console stream.
 - A stream passed to `set_console_output` is not owned.\
@@ -98,6 +98,9 @@ A path is released when its logger is destroyed, calls `disable_file_output` or 
 also when opening the new one fails.\
 Setting a logger's own path again is allowed and truncates the file.
 
+`get_file_path` returns the canonical form of the open file, so it stays valid if the current directory changes.\
+It is empty when file output is off.
+
 An empty filename gives `logcoe_<tag>_<time>.log`, for example `logcoe_net_2026-10-09_14-30-00.log`.\
 If that name is in use or the file already exists, `_2`, `_3` and so on is added before `.log`.\
 Characters in the tag other than letters, digits, `-` and `_` become `_`, and an empty tag is left out.\
@@ -127,8 +130,8 @@ Local time comes from `localtime_s` on Windows and `localtime_r` on Linux and ma
 For each config in `LOGCOE_STRIP_CONFIGS`, CMake defines `LOGCOE_STRIP` privately on the `logcoe` target.\
 It uses a per-config generator expression, so multi-config generators strip only the listed configs.
 
-Under `LOGCOE_STRIP` the anonymous-namespace implementation is compiled out, so a stripped build carries none of its
-code or state.\
+Under `LOGCOE_STRIP` the implementation is compiled out, so a stripped build carries none of its code or shared state.\
+The data members stay, because `logcoe.hpp` is the same in every config.\
 The `logger` members switch to no-op stubs, so call sites compile unchanged.\
 What each member returns is listed in the [README](../README.md#stripping-logging).
 

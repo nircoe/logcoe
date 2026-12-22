@@ -113,6 +113,8 @@ Everything is declared in [`include/logcoe.hpp`](include/logcoe.hpp).
 - A new logger logs to `std::cout` at `debug`, with file output off.
 - `debug`, `info`, `warning` and `error` take either one message, or a `std::format` string and arguments.
 - `set_file_output` and `set_time_format` return `std::expected<void, logcoe::error_reason>`.
+- `get_file_path` returns the absolute path of the open log file, for example to attach it to a bug report.\
+  It is empty when file output is off.
 
 Format checks, level filtering and error handling are described in [Architecture](docs/ARCHITECTURE.md).
 
@@ -162,6 +164,7 @@ Call sites compile unchanged, but nothing is logged, formatted or written to a f
 - `get_log_level()` and `get_log_level(target)` return `log_level::none`.
 - `set_file_output(...)` returns success and never creates a file, so it never returns `file_in_use`.
 - `set_time_format(...)` returns success.
+- `get_file_path()` returns an empty path.
 
 ## Documentation
 

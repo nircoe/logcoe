@@ -8,6 +8,7 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <ostream>
 #include <regex>
 #include <sstream>
@@ -562,6 +563,11 @@ TEST_F(LogcoeTests, Outputs)
 
         EXPECT_TRUE(m_test_stream.str().empty());
         EXPECT_FALSE(log.is_enabled(logcoe::log_level::error));
+
+        log.set_console_output(m_test_stream);
+        log.error("back");
+
+        EXPECT_TRUE(m_test_stream.str().contains("[ERROR] [lib]: back"));
     }
 
     // Test 3: set_file_output truncates an existing file
@@ -815,16 +821,17 @@ TEST_F(LogcoeTests, DefaultFileName)
 
     // Test 2: unsafe characters in the tag become underscores
     {
-        logcoe::logger log("my lib/x:1-y");
+        logcoe::logger log("my lib/x:1-y_Z{}~");
         log.disable_console_output();
 
         EXPECT_TRUE(log.set_file_output("").has_value());
 
-        EXPECT_EQ(find_files("logcoe_my_lib_x_1-y_").size(), 1u);
-        for (const auto &path : find_files("logcoe_my_lib_x_1-y_"))
-            expect_default_log(path, "my_lib_x_1-y_");
+        EXPECT_TRUE(log.get_file_path().filename().string().starts_with("logcoe_my_lib_x_1-y_"));
+        EXPECT_EQ(find_files("logcoe_my_lib_x_1-y_Z____").size(), 1u);
+        for (const auto &path : find_files("logcoe_my_lib_x_1-y_Z____"))
+            expect_default_log(path, "my_lib_x_1-y_Z____");
         log.disable_file_output();
-        for (const auto &path : find_files("logcoe_my_lib_x_1-y_"))
+        for (const auto &path : find_files("logcoe_my_lib_x_1-y_Z____"))
             std::filesystem::remove(path);
     }
 
@@ -897,6 +904,63 @@ TEST_F(LogcoeTests, DefaultFileName)
 }
 
 //==============================================================================
+//                        File Path
+//==============================================================================
+
+TEST_F(LogcoeTests, FilePath)
+{
+    auto resolved = [](const std::string &file)
+    { return std::filesystem::weakly_canonical(std::filesystem::absolute(file)); };
+
+    // Test 1: empty until a file is open, then the absolute path, empty again once disabled
+    {
+        const auto file = unique_file();
+        logcoe::logger log("lib");
+        log.disable_console_output();
+        EXPECT_TRUE(log.get_file_path().empty());
+
+        ASSERT_TRUE(log.set_file_output(file).has_value());
+        EXPECT_EQ(log.get_file_path(), resolved(file));
+
+        log.disable_file_output();
+        EXPECT_TRUE(log.get_file_path().empty());
+    }
+
+    // Test 2: a refused path keeps the current one, a failed open leaves none
+    {
+        const auto file = unique_file();
+        const auto held = unique_file();
+        const auto parent = unique_file();
+        std::ofstream(parent) << '\n';
+        logcoe::logger owner("owner");
+        logcoe::logger log("lib");
+        owner.disable_console_output();
+        log.disable_console_output();
+        ASSERT_TRUE(owner.set_file_output(held).has_value());
+        ASSERT_TRUE(log.set_file_output(file).has_value());
+
+        EXPECT_TRUE(is_in_use(log.set_file_output(held)));
+        EXPECT_EQ(log.get_file_path(), resolved(file));
+
+        EXPECT_FALSE(log.set_file_output(parent + "/test.log").has_value());
+        EXPECT_TRUE(log.get_file_path().empty());
+    }
+
+    // Test 3: the path moves with the logger
+    {
+        const auto file = unique_file();
+        logcoe::logger source("source");
+        source.disable_console_output();
+        ASSERT_TRUE(source.set_file_output(file).has_value());
+
+        logcoe::logger target(std::move(source));
+
+        EXPECT_EQ(target.get_file_path(), resolved(file));
+        EXPECT_TRUE(source.get_file_path().empty());
+    }
+}
+
+//==============================================================================
 //                        Move
 //==============================================================================
 
@@ -910,11 +974,18 @@ TEST_F(LogcoeTests, Move)
 
         from.error("ignored");
         from.set_log_level(logcoe::log_level::debug);
+        from.set_log_level(logcoe::log_level::debug, logcoe::log_output::file);
+        from.set_console_output(m_test_stream);
+        from.debug("ignored");
+        from.info("ignored");
+        from.warning("ignored");
+        from.disable_console_output();
         from.disable_file_output();
 
         EXPECT_TRUE(m_test_stream.str().empty());
         EXPECT_FALSE(from.is_enabled(logcoe::log_level::error));
         EXPECT_EQ(from.get_log_level(), logcoe::log_level::none);
+        EXPECT_EQ(from.get_log_level(logcoe::log_output::console), logcoe::log_level::none);
         EXPECT_TRUE(from.set_file_output(unique_file()).has_value());
         EXPECT_TRUE(from.set_time_format("%H").has_value());
         EXPECT_FALSE(std::filesystem::exists(m_files.back()));
@@ -1074,6 +1145,21 @@ TEST_F(LogcoeTests, FileInUseThroughSymlink)
         EXPECT_TRUE(is_in_use(b.set_file_output(file)));
         EXPECT_TRUE(a.set_file_output(link).has_value());
     }
+
+    // Test 3: a symlink that points at itself fails to open
+    {
+        const auto link = unique_file();
+        logcoe::logger log("lib");
+        log.disable_console_output();
+        std::error_code ec;
+        std::filesystem::create_symlink(link, link, ec);
+        if (ec) GTEST_SKIP() << "Can't create symlinks here: " << ec.message();
+
+        auto result = log.set_file_output(link);
+
+        ASSERT_FALSE(result.has_value());
+        EXPECT_EQ(result.error(), logcoe::error_reason::file_open_failure);
+    }
 }
 
 //==============================================================================
@@ -1128,7 +1214,23 @@ TEST_F(LogcoeTests, ReleaseFile)
         other.disable_file_output();
     }
 
-    // Test 4: disable_file_output releases the path, and asking for it again is checked
+    // Test 4: a moved-from logger doesn't release the file it gave away
+    {
+        const auto file = unique_file();
+        auto source = std::make_unique<logcoe::logger>("source");
+        source->disable_console_output();
+        ASSERT_TRUE(source->set_file_output(file).has_value());
+        logcoe::logger target(std::move(*source));
+
+        source->disable_file_output();
+        source.reset();
+        target.info("still open");
+
+        EXPECT_TRUE(is_in_use(other.set_file_output(file)));
+        EXPECT_TRUE(read_file(file).contains("still open"));
+    }
+
+    // Test 5: disable_file_output releases the path, and asking for it again is checked
     {
         const auto file = unique_file();
         logcoe::logger log("lib");
@@ -1142,7 +1244,7 @@ TEST_F(LogcoeTests, ReleaseFile)
         other.disable_file_output();
     }
 
-    // Test 5: changing the path releases the old one
+    // Test 6: changing the path releases the old one
     {
         const auto old_file = unique_file();
         const auto new_file = unique_file();
@@ -1157,7 +1259,7 @@ TEST_F(LogcoeTests, ReleaseFile)
         other.disable_file_output();
     }
 
-    // Test 6: an open failure releases the old path and doesn't hold the failed one
+    // Test 7: an open failure releases the old path and doesn't hold the failed one
     {
         const auto file = unique_file();
         const auto parent = unique_file();

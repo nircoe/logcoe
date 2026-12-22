@@ -7,7 +7,6 @@
 #include <format>
 #include <fstream>
 #include <iostream>
-#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
@@ -21,16 +20,6 @@ using logcoe::log_output;
 #ifndef LOGCOE_STRIP
 namespace
 {
-    struct state
-    {
-        std::string m_default_source = "";
-        std::string m_time_format = "%d/%m/%Y__%H:%M:%S";
-        std::ofstream m_file_stream;
-        std::ostream *m_console_stream = &std::cout;
-        log_level m_console_level = log_level::debug;
-        log_level m_file_level = log_level::debug;
-    };
-
     struct globals
     {
         std::mutex m_mutex;
@@ -64,8 +53,6 @@ namespace
 
             return std::string(buffer);
         }
-
-        std::string get_current_timestamp(state &s) { return format_time(s.m_time_format); }
 
         std::filesystem::path make_file_key(const std::string &filename)
         {
@@ -111,129 +98,7 @@ namespace
                 case log_level::none:
                     return "NONE";
             }
-            return "NONE";
-        }
-
-        bool console_accepts(state &s, log_level level) { return s.m_console_stream && level >= s.m_console_level; }
-
-        bool file_accepts(state &s, log_level level) { return s.m_file_stream.is_open() && level >= s.m_file_level; }
-
-        void write_to_outputs(state &s, const std::string &formatted_message, log_level level)
-        {
-            if (console_accepts(s, level))
-            {
-                *s.m_console_stream << formatted_message << '\n';
-                s.m_console_stream->flush();
-            }
-
-            if (file_accepts(s, level))
-            {
-                s.m_file_stream << formatted_message << '\n';
-                s.m_file_stream.flush();
-            }
-        }
-
-        void log(state &s, log_level level, std::string_view message)
-        {
-            std::string formatted_message;
-            if (s.m_default_source.empty())
-                formatted_message =
-                    std::format("[{}] [{}]: {}", get_current_timestamp(s), get_log_level_as_string(level), message);
-            else
-                formatted_message = std::format("[{}] [{}] [{}]: {}", get_current_timestamp(s),
-                                                get_log_level_as_string(level), s.m_default_source, message);
-
-            write_to_outputs(s, formatted_message, level);
-        }
-
-        void set_log_level(state &s, log_level level)
-        {
-            s.m_console_level = level;
-            s.m_file_level = level;
-        }
-
-        void set_log_level(state &s, log_level level, log_output target)
-        {
-            if (target == log_output::console)
-                s.m_console_level = level;
-            else
-                s.m_file_level = level;
-        }
-
-        void set_console_output(state &s, std::ostream &stream)
-        {
-            if (s.m_console_stream) s.m_console_stream->flush();
-            s.m_console_stream = &stream;
-        }
-
-        [[nodiscard]] std::expected<void, logcoe::error_reason> set_file_output(state &s, const std::string &filename)
-        {
-            if (s.m_file_stream.is_open()) s.m_file_stream.close();
-
-            // A failure here shows up as a failed open
-            std::error_code ec;
-            std::filesystem::create_directories(std::filesystem::path(filename).parent_path(), ec);
-
-            s.m_file_stream.open(filename);
-            if (!s.m_file_stream.is_open())
-            {
-                write_to_outputs(s, std::format("[logcoe] ERROR: Failed to open log file: {}", filename),
-                                 log_level::error);
-                return std::unexpected(logcoe::error_reason::file_open_failure);
-            }
-
-            return {};
-        }
-
-        void disable_console_output(state &s)
-        {
-            if (s.m_console_stream) s.m_console_stream->flush();
-            s.m_console_stream = nullptr;
-        }
-
-        void disable_file_output(state &s)
-        {
-            if (s.m_file_stream.is_open()) s.m_file_stream.close();
-        }
-
-        [[nodiscard]] std::expected<void, logcoe::error_reason> set_time_format(state &s, const std::string &format_)
-        {
-            auto now = std::chrono::system_clock::now();
-            std::time_t time_t_now = std::chrono::system_clock::to_time_t(now);
-            std::tm tm_now;
-    #ifdef _WIN32
-            localtime_s(&tm_now, &time_t_now);
-    #else
-            localtime_r(&time_t_now, &tm_now);
-    #endif
-
-            char buffer[256];
-            std::size_t result = std::strftime(buffer, sizeof(buffer), format_.c_str(), &tm_now);
-            if (result == 0)
-            {
-                write_to_outputs(
-                    s,
-                    std::format("[logcoe] ERROR: Invalid time format provided: \"{}\". Keeping the current format",
-                                format_),
-                    log_level::error);
-                return std::unexpected(logcoe::error_reason::invalid_time_format);
-            }
-
-            s.m_time_format = format_;
-
-            return {};
-        }
-
-        log_level get_log_level(state &s) { return std::min(s.m_console_level, s.m_file_level); }
-
-        log_level get_log_level(state &s, log_output target)
-        {
-            return target == log_output::console ? s.m_console_level : s.m_file_level;
-        }
-
-        bool is_enabled(state &s, log_level level)
-        {
-            return level != log_level::none && (console_accepts(s, level) || file_accepts(s, level));
+            std::unreachable();
         }
 
     } // namespace internal
@@ -243,10 +108,6 @@ namespace
 namespace logcoe
 {
 #ifdef LOGCOE_STRIP
-    struct logger::impl
-    {
-    };
-
     logger::logger(std::string) { }
     logger::~logger() = default;
     logger::logger(logger &&) noexcept = default;
@@ -262,6 +123,7 @@ namespace logcoe
 
     log_level logger::get_log_level() const { return log_level::none; }
     log_level logger::get_log_level(log_output) const { return log_level::none; }
+    std::filesystem::path logger::get_file_path() const { return {}; }
     bool logger::is_enabled(log_level) const { return false; }
 
     void logger::debug(std::string_view) { }
@@ -269,163 +131,244 @@ namespace logcoe
     void logger::warning(std::string_view) { }
     void logger::error(std::string_view) { }
 #else
-    struct logger::impl
+    bool logger::console_accepts(log_level level) const { return m_console_stream && level >= m_console_level; }
+
+    bool logger::file_accepts(log_level level) const { return m_file_stream.is_open() && level >= m_file_level; }
+
+    void logger::write_to_outputs(const std::string &formatted_message, log_level level)
     {
-        ::state m_state;
-        std::filesystem::path m_file_key;
-
-        ~impl() { release_file(); }
-
-        void release_file()
+        if (console_accepts(level))
         {
-            ::get_globals().m_log_files.erase(m_file_key);
-            m_file_key.clear();
+            *m_console_stream << formatted_message << '\n';
+            m_console_stream->flush();
         }
-    };
 
-    logger::logger(std::string tag) : m_impl(std::make_unique<impl>())
-    {
-        std::scoped_lock lock(::get_globals().m_mutex);
-        m_impl->m_state.m_default_source = std::move(tag);
+        if (file_accepts(level))
+        {
+            m_file_stream << formatted_message << '\n';
+            m_file_stream.flush();
+        }
     }
+
+    void logger::log(log_level level, std::string_view message)
+    {
+        const std::string timestamp = ::internal::format_time(m_time_format);
+        std::string formatted_message;
+        if (m_tag.empty())
+            formatted_message =
+                std::format("[{}] [{}]: {}", timestamp, ::internal::get_log_level_as_string(level), message);
+        else
+            formatted_message = std::format("[{}] [{}] [{}]: {}", timestamp, ::internal::get_log_level_as_string(level),
+                                            m_tag, message);
+
+        write_to_outputs(formatted_message, level);
+    }
+
+    std::expected<void, error_reason> logger::open_file(const std::string &filename)
+    {
+        if (m_file_stream.is_open()) m_file_stream.close();
+
+        // A failure here shows up as a failed open
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::path(filename).parent_path(), ec);
+
+        m_file_stream.open(filename);
+        if (!m_file_stream.is_open())
+        {
+            write_to_outputs(std::format("[logcoe] ERROR: Failed to open log file: {}", filename), log_level::error);
+            return std::unexpected(error_reason::file_open_failure);
+        }
+
+        return {};
+    }
+
+    void logger::close_file()
+    {
+        if (m_file_stream.is_open()) m_file_stream.close();
+        ::get_globals().m_log_files.erase(m_file_key);
+        m_file_key.clear();
+    }
+
+    logger::logger(std::string tag) : m_tag(std::move(tag)), m_console_stream(&std::cout) { }
 
     // Only closes the file, the console stream may be gone already
     logger::~logger()
     {
-        if (!m_impl) return;
+        if (m_is_moved_from) return;
         std::scoped_lock lock(::get_globals().m_mutex);
-        m_impl.reset();
+        close_file();
     }
 
-    logger::logger(logger &&other) noexcept : m_impl(std::move(other.m_impl)) { }
+    logger::logger(logger &&other) noexcept { *this = std::move(other); }
 
     logger &logger::operator=(logger &&other) noexcept
     {
         if (this == &other) return *this;
         std::scoped_lock lock(::get_globals().m_mutex);
-        m_impl = std::move(other.m_impl);
+        close_file();
+        m_file_stream = std::move(other.m_file_stream);
+        m_file_key = std::move(other.m_file_key);
+        // A moved-from path may keep its value, and the source must not release the file
+        other.m_file_key.clear();
+        m_tag = std::move(other.m_tag);
+        m_time_format = std::move(other.m_time_format);
+        m_console_stream = other.m_console_stream;
+        m_console_level = other.m_console_level;
+        m_file_level = other.m_file_level;
+        m_is_moved_from = std::exchange(other.m_is_moved_from, true);
         return *this;
     }
 
     void logger::set_log_level(log_level level)
     {
-        if (!m_impl) return;
+        if (m_is_moved_from) return;
         std::scoped_lock lock(::get_globals().m_mutex);
-        ::internal::set_log_level(m_impl->m_state, level);
+        m_console_level = level;
+        m_file_level = level;
     }
 
     void logger::set_log_level(log_level level, log_output target)
     {
-        if (!m_impl) return;
+        if (m_is_moved_from) return;
         std::scoped_lock lock(::get_globals().m_mutex);
-        ::internal::set_log_level(m_impl->m_state, level, target);
+        if (target == log_output::console)
+            m_console_level = level;
+        else
+            m_file_level = level;
     }
 
     void logger::set_console_output(std::ostream &stream)
     {
-        if (!m_impl) return;
+        if (m_is_moved_from) return;
         std::scoped_lock lock(::get_globals().m_mutex);
-        ::internal::set_console_output(m_impl->m_state, stream);
+        if (m_console_stream) m_console_stream->flush();
+        m_console_stream = &stream;
     }
 
     std::expected<void, error_reason> logger::set_file_output(const std::string &filename)
     {
-        if (!m_impl) return {};
+        if (m_is_moved_from) return {};
         auto &g = ::get_globals();
         std::scoped_lock lock(g.m_mutex);
-        auto &s = m_impl->m_state;
-        const std::string path =
-            filename.empty() ? ::internal::get_default_filename(s.m_default_source, g.m_log_files) : filename;
+        const std::string path = filename.empty() ? ::internal::get_default_filename(m_tag, g.m_log_files) : filename;
         auto key = ::internal::make_file_key(path);
 
-        if (key != m_impl->m_file_key && g.m_log_files.contains(key))
+        if (key != m_file_key && g.m_log_files.contains(key))
         {
-            ::internal::write_to_outputs(s, std::format("[logcoe] ERROR: Log file already in use: {}", path),
-                                         log_level::error);
+            write_to_outputs(std::format("[logcoe] ERROR: Log file already in use: {}", path), log_level::error);
             return std::unexpected(error_reason::file_in_use);
         }
 
-        const auto result = ::internal::set_file_output(s, path);
-        m_impl->release_file();
+        close_file();
+        const auto result = open_file(path);
         if (result)
         {
             // The file exists now, so a symlink that had no target resolves to it
             key = ::internal::make_file_key(path);
             g.m_log_files.insert(key);
-            m_impl->m_file_key = std::move(key);
+            m_file_key = std::move(key);
         }
         return result;
     }
 
     void logger::disable_console_output()
     {
-        if (!m_impl) return;
+        if (m_is_moved_from) return;
         std::scoped_lock lock(::get_globals().m_mutex);
-        ::internal::disable_console_output(m_impl->m_state);
+        if (m_console_stream) m_console_stream->flush();
+        m_console_stream = nullptr;
     }
 
     void logger::disable_file_output()
     {
-        if (!m_impl) return;
+        if (m_is_moved_from) return;
         std::scoped_lock lock(::get_globals().m_mutex);
-        ::internal::disable_file_output(m_impl->m_state);
-        m_impl->release_file();
+        close_file();
     }
 
     std::expected<void, error_reason> logger::set_time_format(const std::string &format)
     {
-        if (!m_impl) return {};
+        if (m_is_moved_from) return {};
         std::scoped_lock lock(::get_globals().m_mutex);
-        return ::internal::set_time_format(m_impl->m_state, format);
+
+        auto now = std::chrono::system_clock::now();
+        std::time_t time_t_now = std::chrono::system_clock::to_time_t(now);
+        std::tm tm_now;
+    #ifdef _WIN32
+        localtime_s(&tm_now, &time_t_now);
+    #else
+        localtime_r(&time_t_now, &tm_now);
+    #endif
+
+        char buffer[256];
+        std::size_t result = std::strftime(buffer, sizeof(buffer), format.c_str(), &tm_now);
+        if (result == 0)
+        {
+            write_to_outputs(
+                std::format("[logcoe] ERROR: Invalid time format provided: \"{}\". Keeping the current format", format),
+                log_level::error);
+            return std::unexpected(error_reason::invalid_time_format);
+        }
+
+        m_time_format = format;
+
+        return {};
     }
 
     log_level logger::get_log_level() const
     {
-        if (!m_impl) return log_level::none;
+        if (m_is_moved_from) return log_level::none;
         std::scoped_lock lock(::get_globals().m_mutex);
-        return ::internal::get_log_level(m_impl->m_state);
+        return std::min(m_console_level, m_file_level);
     }
 
     log_level logger::get_log_level(log_output target) const
     {
-        if (!m_impl) return log_level::none;
+        if (m_is_moved_from) return log_level::none;
         std::scoped_lock lock(::get_globals().m_mutex);
-        return ::internal::get_log_level(m_impl->m_state, target);
+        return target == log_output::console ? m_console_level : m_file_level;
+    }
+
+    std::filesystem::path logger::get_file_path() const
+    {
+        if (m_is_moved_from) return {};
+        std::scoped_lock lock(::get_globals().m_mutex);
+        return m_file_key;
     }
 
     bool logger::is_enabled(log_level level) const
     {
-        if (!m_impl) return false;
+        if (m_is_moved_from) return false;
         std::scoped_lock lock(::get_globals().m_mutex);
-        return ::internal::is_enabled(m_impl->m_state, level);
+        return level != log_level::none && (console_accepts(level) || file_accepts(level));
     }
 
     void logger::debug(std::string_view message)
     {
-        if (!m_impl) return;
+        if (m_is_moved_from) return;
         std::scoped_lock lock(::get_globals().m_mutex);
-        ::internal::log(m_impl->m_state, log_level::debug, message);
+        log(log_level::debug, message);
     }
 
     void logger::info(std::string_view message)
     {
-        if (!m_impl) return;
+        if (m_is_moved_from) return;
         std::scoped_lock lock(::get_globals().m_mutex);
-        ::internal::log(m_impl->m_state, log_level::info, message);
+        log(log_level::info, message);
     }
 
     void logger::warning(std::string_view message)
     {
-        if (!m_impl) return;
+        if (m_is_moved_from) return;
         std::scoped_lock lock(::get_globals().m_mutex);
-        ::internal::log(m_impl->m_state, log_level::warning, message);
+        log(log_level::warning, message);
     }
 
     void logger::error(std::string_view message)
     {
-        if (!m_impl) return;
+        if (m_is_moved_from) return;
         std::scoped_lock lock(::get_globals().m_mutex);
-        ::internal::log(m_impl->m_state, log_level::error, message);
+        log(log_level::error, message);
     }
 #endif
 
