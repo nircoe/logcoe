@@ -110,7 +110,6 @@ Check that the lines you add or change are covered by your tests, or say why not
 - Includes in one block: `<logcoe.hpp>` first, then third-party (`<gtest/gtest.h>`), then std
 - `.clang-format` encodes the formatting rules, the CI format check enforces them
 - Trailing underscore for a parameter that would shadow another identifier in scope
-  (the internal `set_time_format` names its parameter `format_`, next to calls to `std::format`)
 - Lines under 120 characters
 - Warnings are errors in the library and the tests (`-Werror -Wall -Wextra -Wpedantic`, `/W4 /WX` on MSVC)
 
