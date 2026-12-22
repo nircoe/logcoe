@@ -1011,6 +1011,70 @@ TEST_F(LogcoeTests, Move)
         EXPECT_TRUE(m_test_stream.str().contains("[INFO] [source]: moved"));
         EXPECT_TRUE(read_file(old_file).empty());
     }
+
+    // Test 3: assigning into a moved-from logger revives it, and each logger keeps its own file
+    {
+        const auto first_file = unique_file();
+        const auto second_file = unique_file();
+        logcoe::logger other("other");
+        other.disable_console_output();
+        logcoe::logger kept("kept");
+        {
+            logcoe::logger first("first");
+            logcoe::logger second("second");
+            first.disable_console_output();
+            second.disable_console_output();
+            ASSERT_TRUE(first.set_file_output(first_file).has_value());
+            ASSERT_TRUE(second.set_file_output(second_file).has_value());
+
+            kept = std::move(first);
+            first = std::move(second);
+            kept.info("from kept");
+            first.info("from revived");
+
+            EXPECT_TRUE(is_in_use(other.set_file_output(first_file)));
+            EXPECT_TRUE(is_in_use(other.set_file_output(second_file)));
+        }
+
+        EXPECT_TRUE(read_file(first_file).contains("[first]: from kept"));
+        EXPECT_TRUE(read_file(second_file).contains("[second]: from revived"));
+        EXPECT_TRUE(other.set_file_output(second_file).has_value());
+        EXPECT_TRUE(is_in_use(other.set_file_output(first_file)));
+    }
+
+    // Test 4: moving a moved-from logger makes the target a no-op and releases its file
+    {
+        const auto file = unique_file();
+        logcoe::logger from("from");
+        logcoe::logger to(std::move(from));
+        logcoe::logger target("target");
+        target.disable_console_output();
+        ASSERT_TRUE(target.set_file_output(file).has_value());
+
+        target = std::move(from);
+        logcoe::logger constructed(std::move(from));
+
+        EXPECT_FALSE(target.is_enabled(logcoe::log_level::error));
+        EXPECT_FALSE(constructed.is_enabled(logcoe::log_level::error));
+        EXPECT_TRUE(to.set_file_output(file).has_value());
+    }
+
+    // Test 5: the time format and both levels move with the logger
+    {
+        m_test_stream.str("");
+        logcoe::logger source("source");
+        source.set_console_output(m_test_stream);
+        ASSERT_TRUE(source.set_time_format("moved-format").has_value());
+        source.set_log_level(logcoe::log_level::warning);
+        source.set_log_level(logcoe::log_level::error, logcoe::log_output::file);
+
+        logcoe::logger target(std::move(source));
+        target.warning("kept");
+
+        EXPECT_EQ(target.get_log_level(logcoe::log_output::console), logcoe::log_level::warning);
+        EXPECT_EQ(target.get_log_level(logcoe::log_output::file), logcoe::log_level::error);
+        EXPECT_TRUE(m_test_stream.str().contains("[moved-format] [WARNING] [source]: kept"));
+    }
 }
 
 //==============================================================================

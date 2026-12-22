@@ -199,7 +199,8 @@ namespace logcoe
         close_file();
     }
 
-    logger::logger(logger &&other) noexcept { *this = std::move(other); }
+    // The empty time format keeps this noexcept constructor from allocating
+    logger::logger(logger &&other) noexcept : m_time_format() { *this = std::move(other); }
 
     logger &logger::operator=(logger &&other) noexcept
     {
