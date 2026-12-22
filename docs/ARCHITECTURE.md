@@ -99,6 +99,7 @@ also when opening the new one fails.\
 Setting a logger's own path again is allowed and truncates the file.
 
 An empty filename gives `logcoe_<tag>_<time>.log`, for example `logcoe_net_2026-10-09_14-30-00.log`.\
+If that name is in use or the file already exists, `_2`, `_3` and so on is added before `.log`.\
 Characters in the tag other than letters, digits, `-` and `_` become `_`, and an empty tag is left out.\
 The time in the name does not depend on `set_time_format`.
 

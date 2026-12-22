@@ -42,8 +42,14 @@ TEST_F(LogcoeStripTests, Logger)
     // Test 1: logging writes nothing and nothing is enabled
     {
         log.set_console_output(m_test_stream);
-        log.debug("Debug message");
         g_format_count = 0;
+        log.debug("Debug message");
+        log.info("Info message");
+        log.warning("Warning message");
+        log.error("Error message");
+        log.debug("{}", counted_value{});
+        log.info("{}", counted_value{});
+        log.warning("{}", counted_value{});
         log.error("{}", counted_value{});
 
         EXPECT_EQ(g_format_count, 0);
@@ -56,6 +62,7 @@ TEST_F(LogcoeStripTests, Logger)
     // Test 2: setters succeed and create no file
     {
         log.set_log_level(logcoe::log_level::debug);
+        log.set_log_level(logcoe::log_level::debug, logcoe::log_output::file);
         log.disable_console_output();
 
         EXPECT_TRUE(log.set_file_output(m_test_filename).has_value());
@@ -70,6 +77,10 @@ TEST_F(LogcoeStripTests, Logger)
         logcoe::logger other(std::move(log));
 
         EXPECT_FALSE(log.is_enabled(logcoe::log_level::error));
+
+        log = std::move(other);
+
+        EXPECT_FALSE(other.is_enabled(logcoe::log_level::error));
     }
 
     // Test 4: two loggers can ask for one path, no file is held

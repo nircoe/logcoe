@@ -24,14 +24,11 @@ namespace
     struct state
     {
         std::string m_default_source = "";
-        std::string m_filename = "logcoe.log";
         std::string m_time_format = "%d/%m/%Y__%H:%M:%S";
         std::ofstream m_file_stream;
         std::ostream *m_console_stream = &std::cout;
-        log_level m_console_level = log_level::none;
-        log_level m_file_level = log_level::none;
-        bool m_use_file = false;
-        bool m_use_console = true;
+        log_level m_console_level = log_level::debug;
+        log_level m_file_level = log_level::debug;
     };
 
     struct globals
@@ -40,7 +37,7 @@ namespace
         std::set<std::filesystem::path> m_log_files;
     };
 
-    // Never destroyed, so a thread still logging at exit never locks a destroyed mutex.
+    // Never destroyed, so the mutex is safe to lock at exit. It doesn't protect a logger destroyed while in use.
     globals &get_globals()
     {
         static auto &instance = *new globals;
@@ -70,7 +67,17 @@ namespace
 
         std::string get_current_timestamp(state &s) { return format_time(s.m_time_format); }
 
-        std::string get_default_filename(std::string tag)
+        std::filesystem::path make_file_key(const std::string &filename)
+        {
+            std::error_code ec;
+            const auto full_path = std::filesystem::absolute(filename, ec);
+            auto key = std::filesystem::weakly_canonical(full_path, ec);
+            if (ec) return full_path.lexically_normal();
+
+            return key;
+        }
+
+        std::string get_default_filename(std::string tag, const std::set<std::filesystem::path> &used_keys)
         {
             for (char &c : tag)
             {
@@ -80,17 +87,13 @@ namespace
             }
             if (!tag.empty()) tag += '_';
 
-            return "logcoe_" + tag + format_time("%Y-%m-%d_%H-%M-%S") + ".log";
-        }
-
-        std::filesystem::path make_file_key(const std::string &filename)
-        {
+            const std::string stem = "logcoe_" + tag + format_time("%Y-%m-%d_%H-%M-%S");
+            std::string filename = stem + ".log";
             std::error_code ec;
-            const auto full_path = std::filesystem::absolute(filename, ec);
-            auto key = std::filesystem::weakly_canonical(full_path, ec);
-            if (ec) return full_path.lexically_normal();
+            for (int i = 2; used_keys.contains(make_file_key(filename)) || std::filesystem::exists(filename, ec); ++i)
+                filename = std::format("{}_{}.log", stem, i);
 
-            return key;
+            return filename;
         }
 
         constexpr std::string_view get_log_level_as_string(log_level level)
@@ -111,12 +114,9 @@ namespace
             return "NONE";
         }
 
-        bool console_accepts(state &s, log_level level)
-        {
-            return s.m_use_console && s.m_console_stream && level >= s.m_console_level;
-        }
+        bool console_accepts(state &s, log_level level) { return s.m_console_stream && level >= s.m_console_level; }
 
-        bool file_accepts(state &s, log_level level) { return s.m_use_file && level >= s.m_file_level; }
+        bool file_accepts(state &s, log_level level) { return s.m_file_stream.is_open() && level >= s.m_file_level; }
 
         void write_to_outputs(state &s, const std::string &formatted_message, log_level level)
         {
@@ -162,32 +162,23 @@ namespace
 
         void set_console_output(state &s, std::ostream &stream)
         {
-            if (s.m_use_console && s.m_console_stream) s.m_console_stream->flush();
+            if (s.m_console_stream) s.m_console_stream->flush();
             s.m_console_stream = &stream;
-            s.m_use_console = true;
         }
 
         [[nodiscard]] std::expected<void, logcoe::error_reason> set_file_output(state &s, const std::string &filename)
         {
-            if (s.m_file_stream.is_open())
-            {
-                if (s.m_use_file) s.m_file_stream.flush();
-                s.m_file_stream.close();
-            }
-
-            s.m_filename = filename;
-            s.m_use_file = true;
+            if (s.m_file_stream.is_open()) s.m_file_stream.close();
 
             // A failure here shows up as a failed open
             std::error_code ec;
-            std::filesystem::create_directories(std::filesystem::path(s.m_filename).parent_path(), ec);
+            std::filesystem::create_directories(std::filesystem::path(filename).parent_path(), ec);
 
-            s.m_file_stream.open(s.m_filename);
+            s.m_file_stream.open(filename);
             if (!s.m_file_stream.is_open())
             {
-                write_to_outputs(s, std::format("[logcoe] ERROR: Failed to open log file: {}", s.m_filename),
+                write_to_outputs(s, std::format("[logcoe] ERROR: Failed to open log file: {}", filename),
                                  log_level::error);
-                s.m_use_file = false;
                 return std::unexpected(logcoe::error_reason::file_open_failure);
             }
 
@@ -196,21 +187,13 @@ namespace
 
         void disable_console_output(state &s)
         {
-            if (s.m_use_console && s.m_console_stream) s.m_console_stream->flush();
+            if (s.m_console_stream) s.m_console_stream->flush();
             s.m_console_stream = nullptr;
-            s.m_use_console = false;
         }
 
         void disable_file_output(state &s)
         {
-            if (s.m_file_stream.is_open())
-            {
-                if (s.m_use_file) s.m_file_stream.flush();
-                s.m_file_stream.close();
-            }
-
-            s.m_filename = "logcoe.log";
-            s.m_use_file = false;
+            if (s.m_file_stream.is_open()) s.m_file_stream.close();
         }
 
         [[nodiscard]] std::expected<void, logcoe::error_reason> set_time_format(state &s, const std::string &format_)
@@ -304,8 +287,6 @@ namespace logcoe
     {
         std::scoped_lock lock(::get_globals().m_mutex);
         m_impl->m_state.m_default_source = std::move(tag);
-        m_impl->m_state.m_console_level = log_level::debug;
-        m_impl->m_state.m_file_level = log_level::debug;
     }
 
     // Only closes the file, the console stream may be gone already
@@ -353,7 +334,8 @@ namespace logcoe
         auto &g = ::get_globals();
         std::scoped_lock lock(g.m_mutex);
         auto &s = m_impl->m_state;
-        const std::string path = filename.empty() ? ::internal::get_default_filename(s.m_default_source) : filename;
+        const std::string path =
+            filename.empty() ? ::internal::get_default_filename(s.m_default_source, g.m_log_files) : filename;
         auto key = ::internal::make_file_key(path);
 
         if (key != m_impl->m_file_key && g.m_log_files.contains(key))

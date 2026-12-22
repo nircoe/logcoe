@@ -58,8 +58,6 @@ namespace
         return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
     }
 
-    bool contains(const std::string &text, const std::string &part) { return text.find(part) != std::string::npos; }
-
     bool is_in_use(const std::expected<void, logcoe::error_reason> &result)
     {
         return !result.has_value() && result.error() == logcoe::error_reason::file_in_use;
@@ -114,7 +112,7 @@ TEST_F(LogcoeTests, TagsAndDefaults)
 
         log.info("hello");
 
-        EXPECT_TRUE(contains(m_test_stream.str(), "[INFO] [lib]: hello"));
+        EXPECT_TRUE(m_test_stream.str().contains("[INFO] [lib]: hello"));
     }
 
     // Test 3: an empty tag drops its brackets
@@ -125,8 +123,8 @@ TEST_F(LogcoeTests, TagsAndDefaults)
 
         log.warning("hello");
 
-        EXPECT_TRUE(contains(stream.str(), "[WARNING]: hello"));
-        EXPECT_FALSE(contains(stream.str(), "[]"));
+        EXPECT_TRUE(stream.str().contains("[WARNING]: hello"));
+        EXPECT_FALSE(stream.str().contains("[]"));
     }
 
     // Test 4: a logger at namespace scope works
@@ -136,7 +134,7 @@ TEST_F(LogcoeTests, TagsAndDefaults)
 
         g_namespace_logger.error("late");
 
-        EXPECT_TRUE(contains(m_test_stream.str(), "[ERROR] [namespace]: late"));
+        EXPECT_TRUE(m_test_stream.str().contains("[ERROR] [namespace]: late"));
         g_namespace_logger.disable_console_output();
     }
 }
@@ -157,8 +155,8 @@ TEST_F(LogcoeTests, Levels)
         log.info("hidden");
         log.warning("shown");
 
-        EXPECT_FALSE(contains(m_test_stream.str(), "hidden"));
-        EXPECT_TRUE(contains(m_test_stream.str(), "shown"));
+        EXPECT_FALSE(m_test_stream.str().contains("hidden"));
+        EXPECT_TRUE(m_test_stream.str().contains("shown"));
         EXPECT_FALSE(log.is_enabled(logcoe::log_level::info));
         EXPECT_TRUE(log.is_enabled(logcoe::log_level::error));
     }
@@ -217,10 +215,10 @@ TEST_F(LogcoeTests, PerOutputFiltering)
         log.debug("Debug message");
         log.warning("Warning message");
 
-        EXPECT_FALSE(contains(m_test_stream.str(), "Debug message"));
-        EXPECT_TRUE(contains(m_test_stream.str(), "[WARNING] [lib]: Warning message"));
-        EXPECT_TRUE(contains(read_file(file), "[DEBUG] [lib]: Debug message"));
-        EXPECT_TRUE(contains(read_file(file), "[WARNING] [lib]: Warning message"));
+        EXPECT_FALSE(m_test_stream.str().contains("Debug message"));
+        EXPECT_TRUE(m_test_stream.str().contains("[WARNING] [lib]: Warning message"));
+        EXPECT_TRUE(read_file(file).contains("[DEBUG] [lib]: Debug message"));
+        EXPECT_TRUE(read_file(file).contains("[WARNING] [lib]: Warning message"));
     }
 
     // Test 2: console at debug, file at warning
@@ -235,10 +233,10 @@ TEST_F(LogcoeTests, PerOutputFiltering)
         log.debug("Debug message");
         log.warning("Warning message");
 
-        EXPECT_TRUE(contains(m_test_stream.str(), "[DEBUG] [lib]: Debug message"));
-        EXPECT_TRUE(contains(m_test_stream.str(), "[WARNING] [lib]: Warning message"));
-        EXPECT_FALSE(contains(read_file(file), "Debug message"));
-        EXPECT_TRUE(contains(read_file(file), "[WARNING] [lib]: Warning message"));
+        EXPECT_TRUE(m_test_stream.str().contains("[DEBUG] [lib]: Debug message"));
+        EXPECT_TRUE(m_test_stream.str().contains("[WARNING] [lib]: Warning message"));
+        EXPECT_FALSE(read_file(file).contains("Debug message"));
+        EXPECT_TRUE(read_file(file).contains("[WARNING] [lib]: Warning message"));
     }
 
     // Test 3: console at none is silent while the file still logs
@@ -253,7 +251,7 @@ TEST_F(LogcoeTests, PerOutputFiltering)
         log.error("Error message");
 
         EXPECT_TRUE(m_test_stream.str().empty());
-        EXPECT_TRUE(contains(read_file(file), "[ERROR] [lib]: Error message"));
+        EXPECT_TRUE(read_file(file).contains("[ERROR] [lib]: Error message"));
     }
 
     // Test 4: a file level set before set_file_output applies once the file is on
@@ -267,8 +265,8 @@ TEST_F(LogcoeTests, PerOutputFiltering)
         log.warning("Warning message");
         log.error("Error message");
 
-        EXPECT_FALSE(contains(read_file(file), "Warning message"));
-        EXPECT_TRUE(contains(read_file(file), "[ERROR] [lib]: Error message"));
+        EXPECT_FALSE(read_file(file).contains("Warning message"));
+        EXPECT_TRUE(read_file(file).contains("[ERROR] [lib]: Error message"));
     }
 
     // Test 5: format calls format only what at least one output accepts
@@ -289,7 +287,7 @@ TEST_F(LogcoeTests, PerOutputFiltering)
         EXPECT_EQ(g_format_count, 1);
 
         EXPECT_TRUE(m_test_stream.str().empty());
-        EXPECT_TRUE(contains(read_file(file), "[WARNING] [lib]: warning"));
+        EXPECT_TRUE(read_file(file).contains("[WARNING] [lib]: warning"));
     }
 
     // Test 6: the level of a disabled console doesn't trigger formatting
@@ -383,10 +381,10 @@ TEST_F(LogcoeTests, FormatCalls)
         log.error("d {}", 4);
 
         const auto text = m_test_stream.str();
-        EXPECT_TRUE(contains(text, "[DEBUG] [lib]: a 1"));
-        EXPECT_TRUE(contains(text, "[INFO] [lib]: b 2"));
-        EXPECT_TRUE(contains(text, "[WARNING] [lib]: c 3"));
-        EXPECT_TRUE(contains(text, "[ERROR] [lib]: d 4"));
+        EXPECT_TRUE(text.contains("[DEBUG] [lib]: a 1"));
+        EXPECT_TRUE(text.contains("[INFO] [lib]: b 2"));
+        EXPECT_TRUE(text.contains("[WARNING] [lib]: c 3"));
+        EXPECT_TRUE(text.contains("[ERROR] [lib]: d 4"));
     }
 
     // Test 2: a filtered level doesn't format its arguments
@@ -440,9 +438,9 @@ TEST_F(LogcoeTests, FormatFields)
         log.error("{:>4}|", 7);
 
         const auto text = m_test_stream.str();
-        EXPECT_TRUE(contains(text, "[INFO] [lib]: a and 2.5"));
-        EXPECT_TRUE(contains(text, "[WARNING] [lib]: no arguments"));
-        EXPECT_TRUE(contains(text, "[ERROR] [lib]:    7|"));
+        EXPECT_TRUE(text.contains("[INFO] [lib]: a and 2.5"));
+        EXPECT_TRUE(text.contains("[WARNING] [lib]: no arguments"));
+        EXPECT_TRUE(text.contains("[ERROR] [lib]:    7|"));
     }
 
     // Test 2: every argument must be named, in any field form
@@ -464,9 +462,9 @@ TEST_F(LogcoeTests, FormatFields)
         log.info("{{}} {}", 5);
 
         const auto text = m_test_stream.str();
-        EXPECT_TRUE(contains(text, "[INFO] [lib]: b a"));
-        EXPECT_TRUE(contains(text, "[INFO] [lib]:    7|"));
-        EXPECT_TRUE(contains(text, "[INFO] [lib]: {} 5"));
+        EXPECT_TRUE(text.contains("[INFO] [lib]: b a"));
+        EXPECT_TRUE(text.contains("[INFO] [lib]:    7|"));
+        EXPECT_TRUE(text.contains("[INFO] [lib]: {} 5"));
     }
 
     // Test 3: a wrapper can forward its own std::format_string
@@ -475,7 +473,7 @@ TEST_F(LogcoeTests, FormatFields)
 
         forward_info(log, "x = {}, y = {}", 1, "two");
 
-        EXPECT_TRUE(contains(m_test_stream.str(), "[INFO] [lib]: x = 1, y = two"));
+        EXPECT_TRUE(m_test_stream.str().contains("[INFO] [lib]: x = 1, y = two"));
     }
 }
 
@@ -505,8 +503,8 @@ TEST_F(LogcoeTests, StringViewParameters)
         log.warning("literal message");
         log.error(std::string("owned message"));
 
-        EXPECT_TRUE(contains(m_test_stream.str(), "[WARNING] [lib]: literal message"));
-        EXPECT_TRUE(contains(m_test_stream.str(), "[ERROR] [lib]: owned message"));
+        EXPECT_TRUE(m_test_stream.str().contains("[WARNING] [lib]: literal message"));
+        EXPECT_TRUE(m_test_stream.str().contains("[ERROR] [lib]: owned message"));
     }
 
     // Test 3: braces in a message with no arguments are logged as is
@@ -519,9 +517,9 @@ TEST_F(LogcoeTests, StringViewParameters)
         log.info(runtime_message);
 
         const auto text = m_test_stream.str();
-        EXPECT_TRUE(contains(text, ": {}\n"));
-        EXPECT_TRUE(contains(text, ": {{}}\n"));
-        EXPECT_TRUE(contains(text, ": " + runtime_message + "\n"));
+        EXPECT_TRUE(text.contains(": {}\n"));
+        EXPECT_TRUE(text.contains(": {{}}\n"));
+        EXPECT_TRUE(text.contains(": " + runtime_message + "\n"));
     }
 }
 
@@ -546,11 +544,11 @@ TEST_F(LogcoeTests, Outputs)
         b.info("from b");
         b.disable_file_output();
 
-        EXPECT_TRUE(contains(stream_a.str(), "from a"));
-        EXPECT_FALSE(contains(stream_a.str(), "from b"));
-        EXPECT_TRUE(contains(stream_b.str(), "from b"));
-        EXPECT_TRUE(contains(read_file(file_b), "from b"));
-        EXPECT_FALSE(contains(read_file(file_b), "from a"));
+        EXPECT_TRUE(stream_a.str().contains("from a"));
+        EXPECT_FALSE(stream_a.str().contains("from b"));
+        EXPECT_TRUE(stream_b.str().contains("from b"));
+        EXPECT_TRUE(read_file(file_b).contains("from b"));
+        EXPECT_FALSE(read_file(file_b).contains("from a"));
     }
 
     // Test 2: disable_console_output stops console output
@@ -576,8 +574,8 @@ TEST_F(LogcoeTests, Outputs)
         ASSERT_TRUE(log.set_file_output(file).has_value());
         log.info("new");
 
-        EXPECT_FALSE(contains(read_file(file), "old content"));
-        EXPECT_TRUE(contains(read_file(file), "new"));
+        EXPECT_FALSE(read_file(file).contains("old content"));
+        EXPECT_TRUE(read_file(file).contains("new"));
     }
 
     // Test 4: a parent that is a file fails and leaves it alone
@@ -592,7 +590,7 @@ TEST_F(LogcoeTests, Outputs)
         ASSERT_FALSE(result.has_value());
         EXPECT_EQ(result.error(), logcoe::error_reason::file_open_failure);
         EXPECT_EQ(read_file(parent), "keep\n");
-        EXPECT_TRUE(contains(m_test_stream.str(), "[logcoe] ERROR: Failed to open log file"));
+        EXPECT_TRUE(m_test_stream.str().contains("[logcoe] ERROR: Failed to open log file"));
     }
 
     // Test 5: disable_file_output stops file output
@@ -606,8 +604,8 @@ TEST_F(LogcoeTests, Outputs)
         log.disable_file_output();
         log.info("after disable");
 
-        EXPECT_TRUE(contains(read_file(file), "before disable"));
-        EXPECT_FALSE(contains(read_file(file), "after disable"));
+        EXPECT_TRUE(read_file(file).contains("before disable"));
+        EXPECT_FALSE(read_file(file).contains("after disable"));
     }
 
     // Test 6: set_file_output with a file already open closes it and opens the new one
@@ -622,9 +620,9 @@ TEST_F(LogcoeTests, Outputs)
         ASSERT_TRUE(log.set_file_output(second_file).has_value());
         log.info("Goes to the second file");
 
-        EXPECT_TRUE(contains(read_file(first_file), "Goes to the first file"));
-        EXPECT_FALSE(contains(read_file(first_file), "Goes to the second file"));
-        EXPECT_TRUE(contains(read_file(second_file), "Goes to the second file"));
+        EXPECT_TRUE(read_file(first_file).contains("Goes to the first file"));
+        EXPECT_FALSE(read_file(first_file).contains("Goes to the second file"));
+        EXPECT_TRUE(read_file(second_file).contains("Goes to the second file"));
     }
 
     // Test 7: disable_file_output with no open file does nothing
@@ -636,7 +634,7 @@ TEST_F(LogcoeTests, Outputs)
         log.disable_file_output();
         log.info("Still logging to the console");
 
-        EXPECT_TRUE(contains(m_test_stream.str(), "[INFO] [lib]: Still logging to the console"));
+        EXPECT_TRUE(m_test_stream.str().contains("[INFO] [lib]: Still logging to the console"));
     }
 
     // Test 8: set_file_output creates missing parent directories
@@ -649,7 +647,7 @@ TEST_F(LogcoeTests, Outputs)
         ASSERT_TRUE(log.set_file_output(file).has_value());
         log.info("in a new dir");
 
-        EXPECT_TRUE(contains(read_file(file), "in a new dir"));
+        EXPECT_TRUE(read_file(file).contains("in a new dir"));
     }
 }
 
@@ -673,8 +671,8 @@ TEST_F(LogcoeTests, InternalErrorLevel)
         EXPECT_FALSE(log.set_file_output(bad_path).has_value());
         EXPECT_FALSE(log.set_time_format(bad_format).has_value());
 
-        EXPECT_TRUE(contains(m_test_stream.str(), "[logcoe] ERROR: Failed to open log file"));
-        EXPECT_TRUE(contains(m_test_stream.str(), "[logcoe] ERROR: Invalid time format"));
+        EXPECT_TRUE(m_test_stream.str().contains("[logcoe] ERROR: Failed to open log file"));
+        EXPECT_TRUE(m_test_stream.str().contains("[logcoe] ERROR: Invalid time format"));
     }
 
     // Test 2: a console at none shows none of them
@@ -735,7 +733,7 @@ TEST_F(LogcoeTests, TimeFormat)
 
         log.info("x");
 
-        EXPECT_TRUE(contains(m_test_stream.str(), "[TIME] [INFO] [lib]: x"));
+        EXPECT_TRUE(m_test_stream.str().contains("[TIME] [INFO] [lib]: x"));
     }
 
     // Test 2: an invalid format fails and keeps the old one
@@ -746,10 +744,10 @@ TEST_F(LogcoeTests, TimeFormat)
 
         ASSERT_FALSE(result.has_value());
         EXPECT_EQ(result.error(), logcoe::error_reason::invalid_time_format);
-        EXPECT_TRUE(contains(m_test_stream.str(), "Invalid time format"));
+        EXPECT_TRUE(m_test_stream.str().contains("Invalid time format"));
 
         log.info("y");
-        EXPECT_TRUE(contains(m_test_stream.str(), "[TIME] [INFO] [lib]: y"));
+        EXPECT_TRUE(m_test_stream.str().contains("[TIME] [INFO] [lib]: y"));
     }
 
     // Test 3: a custom time format applies to the output
@@ -862,6 +860,40 @@ TEST_F(LogcoeTests, DefaultFileName)
         for (const auto &path : found)
             std::filesystem::remove(path);
     }
+
+    // Test 5: a default name that is held or already on disk is not used again
+    {
+        {
+            logcoe::logger first("dup");
+            logcoe::logger second("dup");
+            first.disable_console_output();
+            second.disable_console_output();
+
+            EXPECT_TRUE(first.set_file_output("").has_value());
+            EXPECT_TRUE(second.set_file_output("").has_value());
+            first.info("from first");
+            second.info("from second");
+        }
+        {
+            logcoe::logger third("dup");
+            third.disable_console_output();
+
+            EXPECT_TRUE(third.set_file_output("").has_value());
+            third.info("from third");
+        }
+
+        const auto found = find_files("logcoe_dup_");
+        EXPECT_EQ(found.size(), 3u);
+        std::string content;
+        for (const auto &path : found)
+        {
+            content += read_file(path.string());
+            std::filesystem::remove(path);
+        }
+        EXPECT_TRUE(content.contains("from first"));
+        EXPECT_TRUE(content.contains("from second"));
+        EXPECT_TRUE(content.contains("from third"));
+    }
 }
 
 //==============================================================================
@@ -888,7 +920,7 @@ TEST_F(LogcoeTests, Move)
         EXPECT_FALSE(std::filesystem::exists(m_files.back()));
 
         to.info("kept");
-        EXPECT_TRUE(contains(m_test_stream.str(), "[INFO] [from]: kept"));
+        EXPECT_TRUE(m_test_stream.str().contains("[INFO] [from]: kept"));
     }
 
     // Test 2: move assignment takes the state and closes the old file
@@ -905,7 +937,7 @@ TEST_F(LogcoeTests, Move)
         target = std::move(same);
         target.info("moved");
 
-        EXPECT_TRUE(contains(m_test_stream.str(), "[INFO] [source]: moved"));
+        EXPECT_TRUE(m_test_stream.str().contains("[INFO] [source]: moved"));
         EXPECT_TRUE(read_file(old_file).empty());
     }
 }
@@ -947,18 +979,18 @@ TEST_F(LogcoeTests, LibrariesAndGame)
         lib_b.disable_file_output();
         game.disable_file_output();
 
-        EXPECT_FALSE(contains(stream_a.str(), "[WARNING]"));
-        EXPECT_TRUE(contains(stream_a.str(), "[ERROR] [libA]: e"));
-        EXPECT_FALSE(contains(stream_b.str(), "[DEBUG]"));
-        EXPECT_TRUE(contains(stream_b.str(), "[WARNING] [libB]: w"));
-        EXPECT_TRUE(contains(stream_game.str(), "[DEBUG] [game]: d"));
-        EXPECT_FALSE(contains(stream_game.str(), "libA"));
-        EXPECT_FALSE(contains(read_file(file_a), "[WARNING]"));
-        EXPECT_TRUE(contains(read_file(file_a), "[libA]"));
-        EXPECT_TRUE(contains(read_file(file_b), "[WARNING] [libB]: w"));
-        EXPECT_FALSE(contains(read_file(file_b), "[DEBUG]"));
-        EXPECT_TRUE(contains(read_file(file_game), "[DEBUG] [game]: d"));
-        EXPECT_FALSE(contains(read_file(file_game), "libB"));
+        EXPECT_FALSE(stream_a.str().contains("[WARNING]"));
+        EXPECT_TRUE(stream_a.str().contains("[ERROR] [libA]: e"));
+        EXPECT_FALSE(stream_b.str().contains("[DEBUG]"));
+        EXPECT_TRUE(stream_b.str().contains("[WARNING] [libB]: w"));
+        EXPECT_TRUE(stream_game.str().contains("[DEBUG] [game]: d"));
+        EXPECT_FALSE(stream_game.str().contains("libA"));
+        EXPECT_FALSE(read_file(file_a).contains("[WARNING]"));
+        EXPECT_TRUE(read_file(file_a).contains("[libA]"));
+        EXPECT_TRUE(read_file(file_b).contains("[WARNING] [libB]: w"));
+        EXPECT_FALSE(read_file(file_b).contains("[DEBUG]"));
+        EXPECT_TRUE(read_file(file_game).contains("[DEBUG] [game]: d"));
+        EXPECT_FALSE(read_file(file_game).contains("libB"));
     }
 }
 
@@ -984,11 +1016,11 @@ TEST_F(LogcoeTests, FileInUse)
         EXPECT_TRUE(is_in_use(b.set_file_output(file_a)));
         b.info("after");
 
-        EXPECT_TRUE(contains(m_test_stream.str(), "[logcoe] ERROR: Log file already in use: " + file_a));
-        EXPECT_TRUE(contains(read_file(file_a), "from a"));
-        EXPECT_FALSE(contains(read_file(file_a), "already in use"));
-        EXPECT_TRUE(contains(read_file(file_b), "before"));
-        EXPECT_TRUE(contains(read_file(file_b), "after"));
+        EXPECT_TRUE(m_test_stream.str().contains("[logcoe] ERROR: Log file already in use: " + file_a));
+        EXPECT_TRUE(read_file(file_a).contains("from a"));
+        EXPECT_FALSE(read_file(file_a).contains("already in use"));
+        EXPECT_TRUE(read_file(file_b).contains("before"));
+        EXPECT_TRUE(read_file(file_b).contains("after"));
     }
 
     // Test 2: a relative path taken before the file exists matches the absolute one
@@ -1023,7 +1055,7 @@ TEST_F(LogcoeTests, FileInUseThroughSymlink)
         if (ec) GTEST_SKIP() << "Can't create symlinks here: " << ec.message();
 
         EXPECT_TRUE(is_in_use(b.set_file_output(link)));
-        EXPECT_TRUE(contains(read_file(file), "from a"));
+        EXPECT_TRUE(read_file(file).contains("from a"));
     }
 
     // Test 2: a file opened through a symlink with no target yet holds the target
@@ -1142,71 +1174,5 @@ TEST_F(LogcoeTests, ReleaseFile)
         EXPECT_EQ(result.error(), logcoe::error_reason::file_open_failure);
         EXPECT_TRUE(other.set_file_output(file).has_value());
         EXPECT_TRUE(is_in_use(log.set_file_output(file)));
-    }
-}
-
-//==============================================================================
-//                        Concurrent Loggers
-//==============================================================================
-
-TEST_F(LogcoeTests, ConcurrentLoggers)
-{
-    // Test 1: threads creating and destroying loggers on their own paths are never refused
-    {
-        constexpr int THREAD_COUNT = 8;
-        constexpr int LOGGERS_PER_THREAD = 50;
-        std::vector<std::string> files;
-        for (int i = 0; i < THREAD_COUNT; ++i)
-            files.push_back(unique_file());
-        std::atomic<int> failures = 0;
-        std::vector<std::thread> threads;
-
-        for (const auto &file : files)
-            threads.emplace_back([&failures, &file]
-            {
-                for (int i = 0; i < LOGGERS_PER_THREAD; ++i)
-                {
-                    logcoe::logger log("lib");
-                    log.disable_console_output();
-                    if (!log.set_file_output(file).has_value()) ++failures;
-                    log.info("from {}", file);
-                }
-            });
-        for (auto &thread : threads)
-            thread.join();
-
-        EXPECT_EQ(failures, 0);
-        logcoe::logger log("lib");
-        log.disable_console_output();
-        for (const auto &file : files)
-        {
-            EXPECT_TRUE(contains(read_file(file), "from " + file));
-            EXPECT_TRUE(log.set_file_output(file).has_value());
-        }
-    }
-
-    // Test 2: threads racing for one path, only one logger gets it
-    {
-        constexpr int THREAD_COUNT = 8;
-        const auto file = unique_file();
-        std::atomic<int> winners = 0;
-        std::atomic<int> refused = 0;
-        std::vector<logcoe::logger> loggers;
-        for (int i = 0; i < THREAD_COUNT; ++i)
-            loggers.emplace_back("lib").disable_console_output();
-        std::vector<std::thread> threads;
-
-        for (auto &log : loggers)
-            threads.emplace_back([&log, &file, &winners, &refused]
-            {
-                const auto result = log.set_file_output(file);
-                if (result.has_value()) ++winners;
-                if (is_in_use(result)) ++refused;
-            });
-        for (auto &thread : threads)
-            thread.join();
-
-        EXPECT_EQ(winners, 1);
-        EXPECT_EQ(refused, THREAD_COUNT - 1);
     }
 }

@@ -19,6 +19,7 @@ class LogcoeThreadTests : public ::testing::Test
 {
 protected:
     std::string m_test_filename;
+    std::vector<std::string> m_files;
     std::stringstream m_test_stream;
     const int NUM_THREADS = 10;
     const int MESSAGES_PER_THREAD = 100;
@@ -32,6 +33,14 @@ protected:
     void TearDown() override
     {
         if (std::filesystem::exists(m_test_filename)) std::filesystem::remove(m_test_filename);
+        for (const auto &file : m_files)
+            std::filesystem::remove(file);
+    }
+
+    std::string unique_file()
+    {
+        m_files.push_back(m_test_filename + "_" + std::to_string(m_files.size()));
+        return m_files.back();
     }
 
     int count_log_entries(const std::string &filename, const std::string &pattern)
@@ -304,4 +313,70 @@ TEST_F(LogcoeThreadTests, ConcurrentOutputConfigChange)
 
     for (auto &thread : threads)
         thread.join();
+}
+
+//==============================================================================
+//                        Concurrent Loggers
+//==============================================================================
+
+TEST_F(LogcoeThreadTests, ConcurrentLoggers)
+{
+    // Test 1: threads creating and destroying loggers on their own paths are never refused
+    {
+        constexpr int THREAD_COUNT = 8;
+        constexpr int LOGGERS_PER_THREAD = 50;
+        std::vector<std::string> files;
+        for (int i = 0; i < THREAD_COUNT; ++i)
+            files.push_back(unique_file());
+        std::atomic<int> failures = 0;
+        std::vector<std::thread> threads;
+
+        for (const auto &file : files)
+            threads.emplace_back([&failures, &file]
+            {
+                for (int i = 0; i < LOGGERS_PER_THREAD; ++i)
+                {
+                    logcoe::logger log("lib");
+                    log.disable_console_output();
+                    if (!log.set_file_output(file).has_value()) ++failures;
+                    log.info("from {}", file);
+                }
+            });
+        for (auto &thread : threads)
+            thread.join();
+
+        EXPECT_EQ(failures, 0);
+        logcoe::logger log("lib");
+        log.disable_console_output();
+        for (const auto &file : files)
+        {
+            EXPECT_GT(count_log_entries(file, "from " + file), 0);
+            EXPECT_TRUE(log.set_file_output(file).has_value());
+        }
+    }
+
+    // Test 2: threads racing for one path, only one logger gets it
+    {
+        constexpr int THREAD_COUNT = 8;
+        const auto file = unique_file();
+        std::atomic<int> winners = 0;
+        std::atomic<int> refused = 0;
+        std::vector<logcoe::logger> loggers;
+        for (int i = 0; i < THREAD_COUNT; ++i)
+            loggers.emplace_back("lib").disable_console_output();
+        std::vector<std::thread> threads;
+
+        for (auto &log : loggers)
+            threads.emplace_back([&log, &file, &winners, &refused]
+            {
+                const auto result = log.set_file_output(file);
+                if (result.has_value()) ++winners;
+                if (!result.has_value() && result.error() == logcoe::error_reason::file_in_use) ++refused;
+            });
+        for (auto &thread : threads)
+            thread.join();
+
+        EXPECT_EQ(winners, 1);
+        EXPECT_EQ(refused, THREAD_COUNT - 1);
+    }
 }
