@@ -1,10 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 project(logcoe VERSION 0.1.1 LANGUAGES CXX)
 
-if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
-    set(CMAKE_INSTALL_PREFIX "${CMAKE_BINARY_DIR}/install" CACHE PATH "Default install path" FORCE)
-endif()
-
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -35,7 +31,6 @@ target_compile_definitions(logcoe
 target_include_directories(logcoe
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-        $<INSTALL_INTERFACE:include>
 )
 
 target_compile_features(logcoe INTERFACE cxx_std_23)
@@ -50,20 +45,3 @@ if(LOGCOE_BUILD_TESTS)
     logcoe_fetch_testcoe()
     add_subdirectory(tests)
 endif()
-
-install(TARGETS logcoe
-    EXPORT logcoe-targets
-    LIBRARY DESTINATION lib
-    ARCHIVE DESTINATION lib
-    RUNTIME DESTINATION bin
-    INCLUDES DESTINATION include
-)
-
-install(FILES include/logcoe.hpp
-    DESTINATION include
-)
-
-install(EXPORT logcoe-targets
-    FILE logcoe-targets.cmake
-    DESTINATION lib/cmake/logcoe
-)

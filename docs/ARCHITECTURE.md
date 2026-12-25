@@ -133,7 +133,7 @@ It uses a per-config generator expression, so multi-config generators strip only
 Under `LOGCOE_STRIP` the implementation is compiled out, so a stripped build carries none of its code or shared state.\
 The data members stay, because `logcoe.hpp` is the same in every config.\
 The `logger` members switch to no-op stubs, so call sites compile unchanged.\
-What each member returns is listed in the [README](../README.md#stripping-logging).
+What each member returns is listed in the [README](../README.next.md#stripping-logging).
 
 ## Log Level Filtering
 

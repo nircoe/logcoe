@@ -123,7 +123,7 @@ Check that the lines you add or change are covered by your tests, or say why not
 ### Pull Request Process
 
 PRs target `main` and are squash-merged.\
-Update the README and the docs when behavior changes.
+Update `README.next.md` (copy it from `README.md` if it doesn't exist) and the docs when behavior changes.
 
 ### Commit Messages
 - PR title: `[Category]: <title>`
