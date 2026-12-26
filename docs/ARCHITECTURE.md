@@ -54,8 +54,9 @@ Each thread also has a flag that is set while it runs sinks, see [Sinks](#sinks)
 - A moved-from logger does nothing.\
   `set_file_output` and `set_time_format` return success, `add_sink` returns 0,
   `get_log_level` returns `none`, `get_file_path` returns an empty path and `is_enabled` returns `false`.
-- The destructor closes the file, releases its path and destroys the sinks after it unlocks.\
-  It does not flush the console stream.\
+- The destructor destroys the sinks with the mutex unlocked, then closes the file and releases its path.\
+  A sink capture can still log or set a file from its destructor.\
+  The destructor does not flush the console stream.\
   A sink capture that logs from its destructor needs the console stream alive.
 - A stream passed to `set_console_output` is not owned.\
   It must outlive the logging that uses it.

@@ -1527,6 +1527,34 @@ TEST_F(LogcoeTests, SinkCaptureDestructor)
         EXPECT_TRUE(m_test_stream.str().contains("[INFO] [lib]: capture destroyed"));
         EXPECT_TRUE(other_stream.str().contains("[INFO] [other]: capture destroyed"));
     }
+
+    // Test 4: what a capture logs while the logger is destroyed still reaches the file
+    {
+        const std::string file = unique_file();
+        {
+            logcoe::logger log("lib");
+            log.disable_console_output();
+            EXPECT_TRUE(log.set_file_output(file).has_value());
+            log.add_sink(sink_holding(std::make_shared<logs_on_destroy>(log)));
+        }
+
+        EXPECT_TRUE(read_file(file).contains("[INFO] [lib]: capture destroyed"));
+    }
+
+    // Test 5: a file that a capture sets while the logger is destroyed is released
+    {
+        const std::string file = unique_file();
+        {
+            logcoe::logger log("lib");
+            log.disable_console_output();
+            auto sets_file =
+                std::shared_ptr<void>(nullptr, [&](void *) { EXPECT_TRUE(log.set_file_output(file).has_value()); });
+            log.add_sink([guard = std::move(sets_file)](logcoe::log_level, std::string_view) { });
+        }
+
+        logcoe::logger other("other");
+        EXPECT_TRUE(other.set_file_output(file).has_value());
+    }
 }
 
 TEST_F(LogcoeTests, SinkMove)

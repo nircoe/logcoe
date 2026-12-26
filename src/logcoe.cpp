@@ -250,9 +250,14 @@ namespace logcoe
     {
         if (m_is_moved_from) return;
         std::vector<std::unique_ptr<sink_entry>> old_sinks;
+        {
+            std::scoped_lock lock(::get_globals().m_mutex);
+            m_sinks.swap(old_sinks);
+        }
+        // A capture's destructor may log or set a file, so the file closes only after the captures are gone
+        old_sinks.clear();
         std::scoped_lock lock(::get_globals().m_mutex);
         close_file();
-        m_sinks.swap(old_sinks);
     }
 
     // The empty time format keeps this noexcept constructor from allocating
