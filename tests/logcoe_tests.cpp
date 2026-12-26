@@ -613,7 +613,7 @@ TEST_F(LogcoeTests, Outputs)
         ASSERT_FALSE(result.has_value());
         EXPECT_EQ(result.error(), logcoe::error_reason::file_open_failure);
         EXPECT_EQ(read_file(parent), "keep\n");
-        EXPECT_TRUE(m_test_stream.str().contains("[logcoe] ERROR: Failed to open log file"));
+        EXPECT_TRUE(m_test_stream.str().contains("[ERROR] [logcoe]: Failed to open log file"));
     }
 
     // Test 5: disable_file_output stops file output
@@ -694,8 +694,8 @@ TEST_F(LogcoeTests, InternalErrorLevel)
         EXPECT_FALSE(log.set_file_output(bad_path).has_value());
         EXPECT_FALSE(log.set_time_format(bad_format).has_value());
 
-        EXPECT_TRUE(m_test_stream.str().contains("[logcoe] ERROR: Failed to open log file"));
-        EXPECT_TRUE(m_test_stream.str().contains("[logcoe] ERROR: Invalid time format"));
+        EXPECT_TRUE(m_test_stream.str().contains("[ERROR] [logcoe]: Failed to open log file"));
+        EXPECT_TRUE(m_test_stream.str().contains("[ERROR] [logcoe]: Invalid time format"));
     }
 
     // Test 2: a console at none shows none of them
@@ -1095,6 +1095,123 @@ TEST_F(LogcoeTests, Move)
 }
 
 //==============================================================================
+//                        Console Color
+//==============================================================================
+
+TEST_F(LogcoeTests, ConsoleColor)
+{
+    // Test 1: always colors only the [LEVEL] field, each level its own color
+    {
+        m_test_stream.str("");
+        logcoe::logger log("lib");
+        log.set_console_output(m_test_stream);
+        ASSERT_TRUE(log.set_time_format("TIME").has_value());
+        log.set_console_color(logcoe::color_mode::always);
+
+        log.debug("[d]");
+        log.info("[i]");
+        log.warning("[w]");
+        log.error("[e]");
+
+        EXPECT_EQ(m_test_stream.str(), "[TIME] \x1b[90m[DEBUG]\x1b[0m [lib]: [d]\n"
+                                       "[TIME] \x1b[32m[INFO]\x1b[0m [lib]: [i]\n"
+                                       "[TIME] \x1b[33m[WARNING]\x1b[0m [lib]: [w]\n"
+                                       "[TIME] \x1b[31m[ERROR]\x1b[0m [lib]: [e]\n");
+    }
+
+    // Test 2: the default and never write plain text on a string stream
+    {
+        m_test_stream.str("");
+        logcoe::logger log("");
+        log.set_console_output(m_test_stream);
+        ASSERT_TRUE(log.set_time_format("TIME").has_value());
+
+        log.info("default");
+        log.set_console_color(logcoe::color_mode::always);
+        log.set_console_color(logcoe::color_mode::never);
+        log.info("never");
+
+        EXPECT_EQ(m_test_stream.str(), "[TIME] [INFO]: default\n[TIME] [INFO]: never\n");
+    }
+
+    // Test 3: file and sink text stay plain
+    {
+        m_test_stream.str("");
+        const auto file = unique_file();
+        std::vector<std::string> lines;
+        logcoe::logger log("lib");
+        log.set_console_output(m_test_stream);
+        ASSERT_TRUE(log.set_time_format("TIME").has_value());
+        ASSERT_TRUE(log.set_file_output(file).has_value());
+        log.add_sink(record_to(lines));
+        log.set_console_color(logcoe::color_mode::always);
+
+        log.info("hello");
+
+        EXPECT_TRUE(m_test_stream.str().contains('\x1b'));
+        EXPECT_EQ(read_file(file), "[TIME] [INFO] [lib]: hello\n");
+        EXPECT_EQ(lines, std::vector<std::string>{"[TIME] [INFO] [lib]: hello"});
+    }
+
+    // Test 4: the level field is colored, not the same text inside the time
+    {
+        m_test_stream.str("");
+        logcoe::logger log("lib");
+        log.set_console_output(m_test_stream);
+        ASSERT_TRUE(log.set_time_format("x] [INFO").has_value());
+        log.set_console_color(logcoe::color_mode::always);
+
+        log.info("hello");
+
+        EXPECT_EQ(m_test_stream.str(), "[x] [INFO] \x1b[32m[INFO]\x1b[0m [lib]: hello\n");
+    }
+
+    // Test 5: a move carries the mode, a moved-from logger ignores the setter
+    {
+        m_test_stream.str("");
+        logcoe::logger source("lib");
+        source.set_console_output(m_test_stream);
+        ASSERT_TRUE(source.set_time_format("TIME").has_value());
+        source.set_console_color(logcoe::color_mode::always);
+
+        logcoe::logger target(std::move(source));
+        source.set_console_color(logcoe::color_mode::never);
+        target.info("moved");
+
+        EXPECT_EQ(m_test_stream.str(), "[TIME] \x1b[32m[INFO]\x1b[0m [lib]: moved\n");
+    }
+
+    // Test 6: the setter inside a sink changes nothing
+    {
+        m_test_stream.str("");
+        logcoe::logger log("lib");
+        log.set_console_output(m_test_stream);
+        ASSERT_TRUE(log.set_time_format("TIME").has_value());
+        log.add_sink([&log](logcoe::log_level, std::string_view)
+        { log.set_console_color(logcoe::color_mode::always); });
+
+        log.info("first");
+        log.info("second");
+
+        EXPECT_EQ(m_test_stream.str(), "[TIME] [INFO] [lib]: first\n[TIME] [INFO] [lib]: second\n");
+    }
+
+    // Test 7: logcoe's own error lines have a red [ERROR] field
+    {
+        m_test_stream.str("");
+        logcoe::logger log("lib");
+        log.set_console_output(m_test_stream);
+        ASSERT_TRUE(log.set_time_format("TIME").has_value());
+        log.set_console_color(logcoe::color_mode::always);
+
+        EXPECT_FALSE(log.set_time_format("").has_value());
+
+        EXPECT_EQ(m_test_stream.str(), "[TIME] \x1b[31m[ERROR]\x1b[0m [logcoe]: Invalid time format provided: \"\". "
+                                       "Keeping the current format\n");
+    }
+}
+
+//==============================================================================
 //                        Sinks
 //==============================================================================
 
@@ -1179,6 +1296,7 @@ TEST_F(LogcoeTests, SinkOutput)
         owner.disable_console_output();
         log.disable_console_output();
         ASSERT_TRUE(owner.set_file_output(held).has_value());
+        ASSERT_TRUE(log.set_time_format("TIME").has_value());
         log.add_sink(record_to(lines));
 
         EXPECT_FALSE(log.set_file_output(held).has_value());
@@ -1186,9 +1304,9 @@ TEST_F(LogcoeTests, SinkOutput)
         EXPECT_FALSE(log.set_time_format("").has_value());
 
         ASSERT_EQ(lines.size(), 3u);
-        EXPECT_TRUE(lines[0].starts_with("[logcoe] ERROR: Log file already in use"));
-        EXPECT_TRUE(lines[1].starts_with("[logcoe] ERROR: Failed to open log file"));
-        EXPECT_TRUE(lines[2].starts_with("[logcoe] ERROR: Invalid time format"));
+        EXPECT_TRUE(lines[0].starts_with("[TIME] [ERROR] [logcoe]: Log file already in use"));
+        EXPECT_TRUE(lines[1].starts_with("[TIME] [ERROR] [logcoe]: Failed to open log file"));
+        EXPECT_TRUE(lines[2].starts_with("[TIME] [ERROR] [logcoe]: Invalid time format"));
     }
 
     // Test 5: console and file text is the same with and without a sink
@@ -1341,8 +1459,8 @@ TEST_F(LogcoeTests, SinkExceptions)
         log.info("hello");
 
         const std::string line = "[TIME] [INFO] [lib]: hello";
-        const std::string expected = line + "\n[logcoe] ERROR: Sink threw an exception: boom\n" +
-                                     "[logcoe] ERROR: Sink threw an exception: unknown exception\n";
+        const std::string expected = line + "\n[TIME] [ERROR] [logcoe]: Sink threw an exception: boom\n" +
+                                     "[TIME] [ERROR] [logcoe]: Sink threw an exception: unknown exception\n";
         EXPECT_EQ(m_test_stream.str(), expected);
         EXPECT_EQ(read_file(file), expected);
         EXPECT_EQ(before, std::vector<std::string>{line});
@@ -1683,7 +1801,7 @@ TEST_F(LogcoeTests, FileInUse)
         EXPECT_TRUE(is_in_use(b.set_file_output(file_a)));
         b.info("after");
 
-        EXPECT_TRUE(m_test_stream.str().contains("[logcoe] ERROR: Log file already in use: " + file_a));
+        EXPECT_TRUE(m_test_stream.str().contains("[ERROR] [logcoe]: Log file already in use: " + file_a));
         EXPECT_TRUE(read_file(file_a).contains("from a"));
         EXPECT_FALSE(read_file(file_a).contains("already in use"));
         EXPECT_TRUE(read_file(file_b).contains("before"));

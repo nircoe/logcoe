@@ -15,6 +15,7 @@
 #include <system_error>
 #include <utility>
 
+using logcoe::color_mode;
 using logcoe::log_level;
 using logcoe::log_output;
 
@@ -118,6 +119,24 @@ namespace
             std::unreachable();
         }
 
+        constexpr std::string_view get_log_level_color(log_level level)
+        {
+            switch (level)
+            {
+                case log_level::debug:
+                    return "\x1b[90m";
+                case log_level::info:
+                    return "\x1b[32m";
+                case log_level::warning:
+                    return "\x1b[33m";
+                case log_level::error:
+                    return "\x1b[31m";
+                case log_level::none:
+                    return "";
+            }
+            std::unreachable();
+        }
+
     } // namespace internal
 } // namespace
 #endif
@@ -133,6 +152,7 @@ namespace logcoe
     void logger::set_log_level(log_level) { }
     void logger::set_log_level(log_level, log_output) { }
     void logger::set_console_output(std::ostream &) { }
+    void logger::set_console_color(color_mode) { }
     std::expected<void, error_reason> logger::set_file_output(const std::string &) { return {}; }
     void logger::disable_console_output() { }
     void logger::disable_file_output() { }
@@ -157,17 +177,39 @@ namespace logcoe
 
     bool logger::sink_accepts(log_level level) const { return !m_sinks.empty() && level >= m_sink_level; }
 
-    void logger::write_to_console_and_file(const std::string &formatted_message, log_level level)
+    logger::log_line logger::make_line(log_level level, std::string_view tag, std::string_view message) const
+    {
+        const std::string timestamp = ::internal::format_time(m_time_format);
+        const auto level_name = ::internal::get_log_level_as_string(level);
+
+        log_line line;
+        line.m_text = tag.empty() ? std::format("[{}] [{}]: {}", timestamp, level_name, message)
+                                  : std::format("[{}] [{}] [{}]: {}", timestamp, level_name, tag, message);
+        // Not searched for, the time format may hold the same text
+        line.m_field_start = timestamp.size() + 3;
+        return line;
+    }
+
+    void logger::write_to_console_and_file(const log_line &line, log_level level)
     {
         if (console_accepts(level))
         {
-            *m_console_stream << formatted_message << '\n';
+            if (m_color_mode == color_mode::always)
+            {
+                // Written in one go, so other output can't land inside the color
+                std::string colored = line.m_text;
+                colored.insert(colored.find(']', line.m_field_start) + 1, "\x1b[0m");
+                colored.insert(line.m_field_start, ::internal::get_log_level_color(level));
+                *m_console_stream << colored << '\n';
+            }
+            else
+                *m_console_stream << line.m_text << '\n';
             m_console_stream->flush();
         }
 
         if (file_accepts(level))
         {
-            m_file_stream << formatted_message << '\n';
+            m_file_stream << line.m_text << '\n';
             m_file_stream.flush();
         }
     }
@@ -177,8 +219,9 @@ namespace logcoe
         const ::sink_guard guard;
         auto report = [this](std::string_view reason)
         {
-            write_to_console_and_file(std::format("[logcoe] ERROR: Sink threw an exception: {}", reason),
-                                      log_level::error);
+            write_to_console_and_file(
+                make_line(log_level::error, "logcoe", std::format("Sink threw an exception: {}", reason)),
+                log_level::error);
         };
 
         for (const auto &entry : m_sinks)
@@ -198,24 +241,15 @@ namespace logcoe
         }
     }
 
-    void logger::write_to_outputs(const std::string &formatted_message, log_level level)
+    void logger::write_to_outputs(const log_line &line, log_level level)
     {
-        write_to_console_and_file(formatted_message, level);
-        if (sink_accepts(level)) call_sinks(formatted_message, level);
+        write_to_console_and_file(line, level);
+        if (sink_accepts(level)) call_sinks(line.m_text, level);
     }
 
     void logger::log(log_level level, std::string_view message)
     {
-        const std::string timestamp = ::internal::format_time(m_time_format);
-        std::string formatted_message;
-        if (m_tag.empty())
-            formatted_message =
-                std::format("[{}] [{}]: {}", timestamp, ::internal::get_log_level_as_string(level), message);
-        else
-            formatted_message = std::format("[{}] [{}] [{}]: {}", timestamp, ::internal::get_log_level_as_string(level),
-                                            m_tag, message);
-
-        write_to_outputs(formatted_message, level);
+        write_to_outputs(make_line(level, m_tag, message), level);
     }
 
     std::expected<void, error_reason> logger::open_file(const std::string &filename)
@@ -229,7 +263,9 @@ namespace logcoe
         m_file_stream.open(filename);
         if (!m_file_stream.is_open())
         {
-            write_to_outputs(std::format("[logcoe] ERROR: Failed to open log file: {}", filename), log_level::error);
+            write_to_outputs(
+                make_line(log_level::error, "logcoe", std::format("Failed to open log file: {}", filename)),
+                log_level::error);
             return std::unexpected(error_reason::file_open_failure);
         }
 
@@ -281,6 +317,7 @@ namespace logcoe
         m_console_level = other.m_console_level;
         m_file_level = other.m_file_level;
         m_sink_level = other.m_sink_level;
+        m_color_mode = other.m_color_mode;
         m_is_moved_from = std::exchange(other.m_is_moved_from, true);
         return *this;
     }
@@ -320,6 +357,13 @@ namespace logcoe
         m_console_stream = &stream;
     }
 
+    void logger::set_console_color(color_mode mode)
+    {
+        if (m_is_moved_from || g_is_in_sink) return;
+        std::scoped_lock lock(::get_globals().m_mutex);
+        m_color_mode = mode;
+    }
+
     std::expected<void, error_reason> logger::set_file_output(const std::string &filename)
     {
         if (m_is_moved_from) return {};
@@ -331,7 +375,8 @@ namespace logcoe
 
         if (key != m_file_key && g.m_log_files.contains(key))
         {
-            write_to_outputs(std::format("[logcoe] ERROR: Log file already in use: {}", path), log_level::error);
+            write_to_outputs(make_line(log_level::error, "logcoe", std::format("Log file already in use: {}", path)),
+                             log_level::error);
             return std::unexpected(error_reason::file_in_use);
         }
 
@@ -381,9 +426,9 @@ namespace logcoe
         std::size_t result = std::strftime(buffer, sizeof(buffer), format.c_str(), &tm_now);
         if (result == 0)
         {
-            write_to_outputs(
-                std::format("[logcoe] ERROR: Invalid time format provided: \"{}\". Keeping the current format", format),
-                log_level::error);
+            const auto message =
+                std::format("Invalid time format provided: \"{}\". Keeping the current format", format);
+            write_to_outputs(make_line(log_level::error, "logcoe", message), log_level::error);
             return std::unexpected(error_reason::invalid_time_format);
         }
 

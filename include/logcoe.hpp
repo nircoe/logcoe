@@ -34,6 +34,13 @@ namespace logcoe
         sink
     };
 
+    enum class color_mode
+    {
+        automatic,
+        always,
+        never
+    };
+
     enum class error_reason
     {
         file_open_failure,
@@ -125,6 +132,12 @@ namespace logcoe
             sink_id m_id = 0;
         };
 
+        struct log_line
+        {
+            std::string m_text;
+            std::size_t m_field_start = 0; // where [LEVEL] starts in m_text
+        };
+
         std::ofstream m_file_stream;
         std::filesystem::path m_file_key;
         std::string m_tag;
@@ -134,15 +147,17 @@ namespace logcoe
         log_level m_console_level = log_level::debug;
         log_level m_file_level = log_level::debug;
         log_level m_sink_level = log_level::debug;
+        color_mode m_color_mode = color_mode::automatic;
         bool m_is_moved_from = false;
 
         // The private helpers expect the global mutex to be held
         [[nodiscard]] bool console_accepts(log_level level) const;
         [[nodiscard]] bool file_accepts(log_level level) const;
         [[nodiscard]] bool sink_accepts(log_level level) const;
-        void write_to_console_and_file(const std::string &formatted_message, log_level level);
+        [[nodiscard]] log_line make_line(log_level level, std::string_view tag, std::string_view message) const;
+        void write_to_console_and_file(const log_line &line, log_level level);
         void call_sinks(const std::string &formatted_message, log_level level);
-        void write_to_outputs(const std::string &formatted_message, log_level level);
+        void write_to_outputs(const log_line &line, log_level level);
         void log(log_level level, std::string_view message);
         [[nodiscard]] std::expected<void, error_reason> open_file(const std::string &filename);
         void close_file();
@@ -158,6 +173,9 @@ namespace logcoe
         void set_log_level(log_level level);
         void set_log_level(log_level level, log_output target);
         void set_console_output(std::ostream &stream);
+        // always colors the [LEVEL] field of console lines, never and automatic write plain text.
+        // File and sink text get no color codes
+        void set_console_color(color_mode mode);
         // Creates missing parent directories. Fails with file_in_use when another logger holds the file.
         // Misses hard links, and names that differ only in case on a case-insensitive file system.
         // Inside a sink it changes nothing and returns called_from_sink

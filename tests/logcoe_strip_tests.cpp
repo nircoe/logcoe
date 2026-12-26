@@ -65,6 +65,7 @@ TEST_F(LogcoeStripTests, Logger)
         log.set_log_level(logcoe::log_level::debug);
         log.set_log_level(logcoe::log_level::debug, logcoe::log_output::file);
         log.disable_console_output();
+        log.set_console_color(logcoe::color_mode::always);
 
         EXPECT_TRUE(log.set_file_output(m_test_filename).has_value());
         EXPECT_TRUE(log.set_time_format("bogus").has_value());
