@@ -4,7 +4,7 @@
 
 # logcoe
 
-Thread-safe C++ logging library with named loggers, console and file output and a configurable time format.
+Thread-safe C++ logging library with named loggers, console, file and custom sink output and a configurable time format.
 
 [![Windows](https://github.com/nircoe/logcoe/actions/workflows/ci-windows.yml/badge.svg)](https://github.com/nircoe/logcoe/actions/workflows/ci-windows.yml)
 [![Linux](https://github.com/nircoe/logcoe/actions/workflows/ci-linux.yml/badge.svg)](https://github.com/nircoe/logcoe/actions/workflows/ci-linux.yml)
@@ -12,7 +12,7 @@ Thread-safe C++ logging library with named loggers, console and file output and 
 
 ## What is logcoe?
 
-Each logger has its own tag and writes to the console, to a file or to both:
+Each logger has its own tag and writes to the console, to a file, to your own sinks or to any mix of them:
 
 ```
 [06/07/2025__14:30:25] [INFO] [game]: Application started
@@ -103,7 +103,8 @@ int main()
 - Thread-safe
 - Log levels debug, info, warning and error, filtered at runtime
 - Console and file output at the same time, each with its own log level
-- Log level, console stream, log file and time format can change at runtime
+- [Custom sinks](#custom-sinks): callbacks that get each formatted line, with one log level per logger
+- Log levels, console stream, log file, time format and sinks can change at runtime
 - One public header, built as a static library
 - Windows, Linux and macOS
 - Can compile to no-op stubs for chosen build configs, see [Stripping Logging](#stripping-logging)
@@ -114,9 +115,11 @@ Everything is declared in [`include/logcoe.hpp`](include/logcoe.hpp).
 
 - Create a `logcoe::logger` with its tag.\
   There is no default logger.
-- A new logger logs to `std::cout` at `debug`, with file output off.
+- A new logger logs to `std::cout` at `debug`, with file output off and no sinks.
 - `debug`, `info`, `warning` and `error` take either one message, or a `std::format` string and arguments.
 - `set_file_output` and `set_time_format` return `std::expected<void, logcoe::error_reason>`.
+- `add_sink` returns a `logcoe::sink_id`, pass it to `remove_sink` to remove the sink.\
+  It returns 0 when nothing was added: an empty function, a moved-from logger or a call from inside a sink.
 - `get_file_path` returns the absolute path of the open log file, for example to attach it to a bug report.\
   It is empty when file output is off.
 
@@ -132,10 +135,66 @@ Format checks, level filtering and error handling are described in [Architecture
 | `error` | 3 | Error conditions that affect functionality |
 | `none` | 4 | Disable all logging |
 
+## Custom Sinks
+
+A sink is a callback that gets a logger's lines:
+
+```cpp
+#include <logcoe.hpp>
+#include <string>
+#include <string_view>
+#include <vector>
+
+int main()
+{
+    // What a sink captures must stay valid until the sink is removed
+    std::vector<std::string> lines;
+    logcoe::logger game{"game"};
+
+    // The text view is valid only during the call, so copy what you keep
+    const logcoe::sink_id id =
+        game.add_sink([&lines](logcoe::log_level, std::string_view line) { lines.emplace_back(line); });
+
+    // The sinks get warnings and errors only
+    game.set_log_level(logcoe::log_level::warning, logcoe::log_output::sink);
+    game.warning("Low memory");
+
+    game.remove_sink(id);
+    return lines.size() == 1 ? 0 : 1;
+}
+```
+
+- The line is the formatted line, without a trailing newline.
+- All sinks of a logger share one level, `log_output::sink`.
+- A sink runs on the thread that logs, which may not be the thread that added it.\
+  A later version may call it from another thread.
+- The text view a sink gets is valid only during the call.
+- Sinks run under the one lock that all loggers share, so a slow sink blocks all logging.
+- A sink is not called again once `remove_sink` returns.
+- A sink also gets the error messages of a failed `set_file_output` or `set_time_format`.
+- An exception thrown by a sink is caught and reported to the console and file, and the other sinks still run.
+
+Inside a sink, for every logger on that thread:
+
+- Log calls are dropped.
+- `is_enabled` returns `false`.
+- `add_sink`, `remove_sink` and the setters do nothing.
+- `set_file_output` and `set_time_format` return `error_reason::called_from_sink`.
+- Getters still work.
+
+Limits:
+
+- Don't destroy or move a logger from inside a sink.
+- Don't wait inside a sink for a thread that logs.
+- Don't log or remove a sink while holding a lock that the sink also takes.\
+  For example, a GUI thread logs while holding its own mutex, and a sink running on another thread waits for that
+  mutex, so both wait forever.
+
 ## Thread Safety
 
 A logger can be shared between threads, and different loggers can be used from different threads.\
 Don't move or destroy a logger while another thread uses it.\
+Sinks have more rules, see [Custom Sinks](#custom-sinks).\
 See [Architecture](docs/ARCHITECTURE.md) for how calls are locked.
 
 ## Requirements
@@ -164,6 +223,8 @@ In a stripped config every `logger` member is a no-op stub.\
 Call sites compile unchanged, but nothing is logged, formatted or written to a file:
 
 - Logging calls and setters do nothing.
+- `add_sink` adds nothing and returns 0, and `remove_sink` does nothing.
+- `error_reason::called_from_sink` is never returned.
 - `is_enabled(level)` returns `false`, so format calls don't format.
 - `get_log_level()` and `get_log_level(target)` return `log_level::none`.
 - `set_file_output(...)` returns success and never creates a file, so it never returns `file_in_use`.
