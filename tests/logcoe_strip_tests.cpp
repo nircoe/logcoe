@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 
 using namespace test_utils;
@@ -92,5 +93,19 @@ TEST_F(LogcoeStripTests, Logger)
         EXPECT_TRUE(first.set_file_output(m_test_filename).has_value());
         EXPECT_TRUE(second.set_file_output(m_test_filename).has_value());
         EXPECT_FALSE(std::filesystem::exists(m_test_filename));
+    }
+
+    // Test 5: a sink is not added and never called
+    {
+        int calls = 0;
+        logcoe::logger sink_log("sink");
+
+        const auto id = sink_log.add_sink([&calls](logcoe::log_level, std::string_view) { ++calls; });
+        sink_log.error("Error message");
+        sink_log.remove_sink(id);
+
+        EXPECT_EQ(id, 0u);
+        EXPECT_EQ(calls, 0);
+        EXPECT_FALSE(sink_log.is_enabled(logcoe::log_level::error));
     }
 }

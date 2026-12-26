@@ -32,7 +32,7 @@ jobs:
           with:
             key: ccache-${{ runner.os }}-${{ matrix.name }}-${{
               hashFiles('cmake/testcoe.cmake', 'tests/CMakeLists.txt') }}
-            restore-keys: ccache-${{ runner.os }}-${{ matrix.name }}-
+            restore-keys: ccache-${{ runner.os }}-${{ matrix.name }}
 
         - name: Configure CMake
           run: |

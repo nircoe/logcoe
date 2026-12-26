@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstddef>
 #include <ctime>
+#include <exception>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -24,6 +25,17 @@ namespace
     {
         std::mutex m_mutex;
         std::set<std::filesystem::path> m_log_files;
+        logcoe::sink_id m_next_sink_id = 1;
+    };
+
+    thread_local bool g_is_in_sink = false;
+
+    struct sink_guard
+    {
+        sink_guard() { g_is_in_sink = true; }
+        ~sink_guard() { g_is_in_sink = false; }
+        sink_guard(const sink_guard &) = delete;
+        sink_guard &operator=(const sink_guard &) = delete;
     };
 
     // Never destroyed, so the mutex is safe to lock at exit. It doesn't protect a logger destroyed while in use.
@@ -31,6 +43,11 @@ namespace
     {
         static auto &instance = *new globals;
         return instance;
+    }
+
+    std::unique_lock<std::mutex> lock_unless_in_sink()
+    {
+        return g_is_in_sink ? std::unique_lock<std::mutex>() : std::unique_lock(get_globals().m_mutex);
     }
 
     namespace internal
@@ -121,6 +138,9 @@ namespace logcoe
     void logger::disable_file_output() { }
     std::expected<void, error_reason> logger::set_time_format(const std::string &) { return {}; }
 
+    sink_id logger::add_sink(sink_function) { return 0; }
+    void logger::remove_sink(sink_id) { }
+
     log_level logger::get_log_level() const { return log_level::none; }
     log_level logger::get_log_level(log_output) const { return log_level::none; }
     std::filesystem::path logger::get_file_path() const { return {}; }
@@ -135,7 +155,9 @@ namespace logcoe
 
     bool logger::file_accepts(log_level level) const { return m_file_stream.is_open() && level >= m_file_level; }
 
-    void logger::write_to_outputs(const std::string &formatted_message, log_level level)
+    bool logger::sink_accepts(log_level level) const { return !m_sinks.empty() && level >= m_sink_level; }
+
+    void logger::write_to_console_and_file(const std::string &formatted_message, log_level level)
     {
         if (console_accepts(level))
         {
@@ -148,6 +170,38 @@ namespace logcoe
             m_file_stream << formatted_message << '\n';
             m_file_stream.flush();
         }
+    }
+
+    void logger::call_sinks(const std::string &formatted_message, log_level level)
+    {
+        const ::sink_guard guard;
+        auto report = [this](std::string_view reason)
+        {
+            write_to_console_and_file(std::format("[logcoe] ERROR: Sink threw an exception: {}", reason),
+                                      log_level::error);
+        };
+
+        for (const auto &entry : m_sinks)
+        {
+            try
+            {
+                entry->m_function(level, formatted_message);
+            }
+            catch (const std::exception &e)
+            {
+                report(e.what());
+            }
+            catch (...)
+            {
+                report("unknown exception");
+            }
+        }
+    }
+
+    void logger::write_to_outputs(const std::string &formatted_message, log_level level)
+    {
+        write_to_console_and_file(formatted_message, level);
+        if (sink_accepts(level)) call_sinks(formatted_message, level);
     }
 
     void logger::log(log_level level, std::string_view message)
@@ -191,12 +245,14 @@ namespace logcoe
 
     logger::logger(std::string tag) : m_tag(std::move(tag)), m_console_stream(&std::cout) { }
 
-    // Only closes the file, the console stream may be gone already
+    // Doesn't flush the console stream, it may be gone already. A capture that logs from its destructor needs it alive
     logger::~logger()
     {
         if (m_is_moved_from) return;
+        std::vector<std::unique_ptr<sink_entry>> old_sinks;
         std::scoped_lock lock(::get_globals().m_mutex);
         close_file();
+        m_sinks.swap(old_sinks);
     }
 
     // The empty time format keeps this noexcept constructor from allocating
@@ -205,6 +261,7 @@ namespace logcoe
     logger &logger::operator=(logger &&other) noexcept
     {
         if (this == &other) return *this;
+        std::vector<std::unique_ptr<sink_entry>> old_sinks;
         std::scoped_lock lock(::get_globals().m_mutex);
         close_file();
         m_file_stream = std::move(other.m_file_stream);
@@ -213,34 +270,46 @@ namespace logcoe
         other.m_file_key.clear();
         m_tag = std::move(other.m_tag);
         m_time_format = std::move(other.m_time_format);
+        m_sinks.swap(old_sinks);
+        m_sinks.swap(other.m_sinks);
         m_console_stream = other.m_console_stream;
         m_console_level = other.m_console_level;
         m_file_level = other.m_file_level;
+        m_sink_level = other.m_sink_level;
         m_is_moved_from = std::exchange(other.m_is_moved_from, true);
         return *this;
     }
 
     void logger::set_log_level(log_level level)
     {
-        if (m_is_moved_from) return;
+        if (m_is_moved_from || g_is_in_sink) return;
         std::scoped_lock lock(::get_globals().m_mutex);
         m_console_level = level;
         m_file_level = level;
+        m_sink_level = level;
     }
 
     void logger::set_log_level(log_level level, log_output target)
     {
-        if (m_is_moved_from) return;
+        if (m_is_moved_from || g_is_in_sink) return;
         std::scoped_lock lock(::get_globals().m_mutex);
-        if (target == log_output::console)
-            m_console_level = level;
-        else
-            m_file_level = level;
+        switch (target)
+        {
+            case log_output::console:
+                m_console_level = level;
+                break;
+            case log_output::file:
+                m_file_level = level;
+                break;
+            case log_output::sink:
+                m_sink_level = level;
+                break;
+        }
     }
 
     void logger::set_console_output(std::ostream &stream)
     {
-        if (m_is_moved_from) return;
+        if (m_is_moved_from || g_is_in_sink) return;
         std::scoped_lock lock(::get_globals().m_mutex);
         if (m_console_stream) m_console_stream->flush();
         m_console_stream = &stream;
@@ -249,6 +318,7 @@ namespace logcoe
     std::expected<void, error_reason> logger::set_file_output(const std::string &filename)
     {
         if (m_is_moved_from) return {};
+        if (g_is_in_sink) return std::unexpected(error_reason::called_from_sink);
         auto &g = ::get_globals();
         std::scoped_lock lock(g.m_mutex);
         const std::string path = filename.empty() ? ::internal::get_default_filename(m_tag, g.m_log_files) : filename;
@@ -274,7 +344,7 @@ namespace logcoe
 
     void logger::disable_console_output()
     {
-        if (m_is_moved_from) return;
+        if (m_is_moved_from || g_is_in_sink) return;
         std::scoped_lock lock(::get_globals().m_mutex);
         if (m_console_stream) m_console_stream->flush();
         m_console_stream = nullptr;
@@ -282,7 +352,7 @@ namespace logcoe
 
     void logger::disable_file_output()
     {
-        if (m_is_moved_from) return;
+        if (m_is_moved_from || g_is_in_sink) return;
         std::scoped_lock lock(::get_globals().m_mutex);
         close_file();
     }
@@ -290,6 +360,7 @@ namespace logcoe
     std::expected<void, error_reason> logger::set_time_format(const std::string &format)
     {
         if (m_is_moved_from) return {};
+        if (g_is_in_sink) return std::unexpected(error_reason::called_from_sink);
         std::scoped_lock lock(::get_globals().m_mutex);
 
         auto now = std::chrono::system_clock::now();
@@ -316,58 +387,94 @@ namespace logcoe
         return {};
     }
 
+    sink_id logger::add_sink(sink_function sink)
+    {
+        if (m_is_moved_from || g_is_in_sink || !sink) return 0;
+        auto entry = std::make_unique<sink_entry>();
+        entry->m_function = std::move(sink);
+
+        auto &g = ::get_globals();
+        std::scoped_lock lock(g.m_mutex);
+        const sink_id id = g.m_next_sink_id++;
+        entry->m_id = id;
+        m_sinks.push_back(std::move(entry));
+        return id;
+    }
+
+    void logger::remove_sink(sink_id id)
+    {
+        if (m_is_moved_from || g_is_in_sink) return;
+        // Destroyed after the unlock. A capture's destructor may log, which would deadlock under the mutex
+        std::unique_ptr<sink_entry> removed;
+        std::scoped_lock lock(::get_globals().m_mutex);
+        const auto it = std::ranges::find_if(m_sinks, [id](const auto &entry) { return entry->m_id == id; });
+        if (it == m_sinks.end()) return;
+        removed = std::move(*it);
+        m_sinks.erase(it);
+    }
+
     log_level logger::get_log_level() const
     {
         if (m_is_moved_from) return log_level::none;
-        std::scoped_lock lock(::get_globals().m_mutex);
-        return std::min(m_console_level, m_file_level);
+        const auto lock = ::lock_unless_in_sink();
+        const auto lowest = std::min(m_console_level, m_file_level);
+        return m_sinks.empty() ? lowest : std::min(lowest, m_sink_level);
     }
 
     log_level logger::get_log_level(log_output target) const
     {
         if (m_is_moved_from) return log_level::none;
-        std::scoped_lock lock(::get_globals().m_mutex);
-        return target == log_output::console ? m_console_level : m_file_level;
+        const auto lock = ::lock_unless_in_sink();
+        switch (target)
+        {
+            case log_output::console:
+                return m_console_level;
+            case log_output::file:
+                return m_file_level;
+            case log_output::sink:
+                return m_sink_level;
+        }
+        std::unreachable();
     }
 
     std::filesystem::path logger::get_file_path() const
     {
         if (m_is_moved_from) return {};
-        std::scoped_lock lock(::get_globals().m_mutex);
+        const auto lock = ::lock_unless_in_sink();
         return m_file_key;
     }
 
     bool logger::is_enabled(log_level level) const
     {
-        if (m_is_moved_from) return false;
+        if (m_is_moved_from || g_is_in_sink) return false;
         std::scoped_lock lock(::get_globals().m_mutex);
-        return level != log_level::none && (console_accepts(level) || file_accepts(level));
+        return level != log_level::none && (console_accepts(level) || file_accepts(level) || sink_accepts(level));
     }
 
     void logger::debug(std::string_view message)
     {
-        if (m_is_moved_from) return;
+        if (m_is_moved_from || g_is_in_sink) return;
         std::scoped_lock lock(::get_globals().m_mutex);
         log(log_level::debug, message);
     }
 
     void logger::info(std::string_view message)
     {
-        if (m_is_moved_from) return;
+        if (m_is_moved_from || g_is_in_sink) return;
         std::scoped_lock lock(::get_globals().m_mutex);
         log(log_level::info, message);
     }
 
     void logger::warning(std::string_view message)
     {
-        if (m_is_moved_from) return;
+        if (m_is_moved_from || g_is_in_sink) return;
         std::scoped_lock lock(::get_globals().m_mutex);
         log(log_level::warning, message);
     }
 
     void logger::error(std::string_view message)
     {
-        if (m_is_moved_from) return;
+        if (m_is_moved_from || g_is_in_sink) return;
         std::scoped_lock lock(::get_globals().m_mutex);
         log(log_level::error, message);
     }

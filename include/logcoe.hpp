@@ -7,11 +7,14 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <iosfwd>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace logcoe
 {
@@ -27,15 +30,20 @@ namespace logcoe
     enum class log_output
     {
         console,
-        file
+        file,
+        sink
     };
 
     enum class error_reason
     {
         file_open_failure,
         invalid_time_format,
-        file_in_use
+        file_in_use,
+        called_from_sink
     };
+
+    using sink_function = std::function<void(log_level, std::string_view)>;
+    using sink_id = std::size_t;
 
     namespace internal
     {
@@ -111,18 +119,29 @@ namespace logcoe
 
     class logger
     {
+        struct sink_entry
+        {
+            sink_function m_function;
+            sink_id m_id = 0;
+        };
+
         std::ofstream m_file_stream;
         std::filesystem::path m_file_key;
         std::string m_tag;
         std::string m_time_format = "%d/%m/%Y__%H:%M:%S";
+        std::vector<std::unique_ptr<sink_entry>> m_sinks;
         std::ostream *m_console_stream = nullptr;
         log_level m_console_level = log_level::debug;
         log_level m_file_level = log_level::debug;
+        log_level m_sink_level = log_level::debug;
         bool m_is_moved_from = false;
 
         // The private helpers expect the global mutex to be held
         [[nodiscard]] bool console_accepts(log_level level) const;
         [[nodiscard]] bool file_accepts(log_level level) const;
+        [[nodiscard]] bool sink_accepts(log_level level) const;
+        void write_to_console_and_file(const std::string &formatted_message, log_level level);
+        void call_sinks(const std::string &formatted_message, log_level level);
         void write_to_outputs(const std::string &formatted_message, log_level level);
         void log(log_level level, std::string_view message);
         [[nodiscard]] std::expected<void, error_reason> open_file(const std::string &filename);
@@ -140,13 +159,25 @@ namespace logcoe
         void set_log_level(log_level level, log_output target);
         void set_console_output(std::ostream &stream);
         // Creates missing parent directories. Fails with file_in_use when another logger holds the file.
-        // Misses hard links, and names that differ only in case on a case-insensitive file system
+        // Misses hard links, and names that differ only in case on a case-insensitive file system.
+        // Inside a sink it changes nothing and returns called_from_sink
         [[nodiscard]] std::expected<void, error_reason> set_file_output(const std::string &filename);
         void disable_console_output();
         void disable_file_output();
+        // Inside a sink it changes nothing and returns called_from_sink
         [[nodiscard]] std::expected<void, error_reason> set_time_format(const std::string &format);
 
-        // The lower of the console and file levels
+        // Inside a sink, for every logger: log calls are dropped, is_enabled returns false, and add_sink, remove_sink
+        // and the setters do nothing. Don't destroy or move a logger there, or wait for a thread that logs.
+        // Don't log or remove a sink while holding a lock that a sink also takes, it can deadlock
+
+        // A sink gets each line its level accepts, on the thread that logs it. The text view is valid only during the
+        // call. Keep what the sink captures valid until it is removed. Returns 0 when nothing was added
+        sink_id add_sink(sink_function sink);
+        // A removed sink is not called again once this returns
+        void remove_sink(sink_id id);
+
+        // The lowest of the console, file and sink levels. The sink level counts only while there is a sink
         [[nodiscard]] log_level get_log_level() const;
         [[nodiscard]] log_level get_log_level(log_output target) const;
         // The resolved absolute path of the open log file, empty when file output is off

@@ -380,3 +380,74 @@ TEST_F(LogcoeThreadTests, ConcurrentLoggers)
         EXPECT_EQ(refused, THREAD_COUNT - 1);
     }
 }
+
+//==============================================================================
+//                        Concurrent Sinks
+//==============================================================================
+
+TEST_F(LogcoeThreadTests, ConcurrentSinks)
+{
+    // Test 1: loggers on several threads share one sink and its calls never overlap
+    {
+        std::atomic<int> in_flight = 0;
+        std::atomic<int> overlaps = 0;
+        std::atomic<int> calls = 0;
+        auto shared_sink = [&](logcoe::log_level, std::string_view)
+        {
+            if (++in_flight != 1) ++overlaps;
+            std::this_thread::yield();
+            ++calls;
+            --in_flight;
+        };
+        std::vector<std::thread> threads;
+
+        for (int i = 0; i < NUM_THREADS; ++i)
+            threads.emplace_back([this, &shared_sink]
+            {
+                logcoe::logger log("lib");
+                log.disable_console_output();
+                log.add_sink(shared_sink);
+                for (int j = 0; j < MESSAGES_PER_THREAD; ++j)
+                    log.info("message {}", j);
+            });
+        for (auto &thread : threads)
+            thread.join();
+
+        EXPECT_EQ(overlaps, 0);
+        EXPECT_EQ(calls, NUM_THREADS * MESSAGES_PER_THREAD);
+    }
+
+    // Test 2: no call arrives after remove_sink returns, while another thread keeps logging
+    {
+        constexpr int LINES_AFTER_REMOVE = 200;
+        std::atomic<bool> removed = false;
+        std::atomic<int> calls = 0;
+        std::atomic<int> late_calls = 0;
+        logcoe::logger log("lib");
+        log.disable_console_output();
+        const auto id = log.add_sink([&](logcoe::log_level, std::string_view)
+        {
+            if (removed) ++late_calls;
+            ++calls;
+        });
+
+        std::thread writer([&]
+        {
+            int lines_after_remove = 0;
+            while (lines_after_remove < LINES_AFTER_REMOVE)
+            {
+                if (removed) ++lines_after_remove;
+                log.info("message");
+                std::this_thread::yield();
+            }
+        });
+        while (calls == 0)
+            std::this_thread::yield();
+        log.remove_sink(id);
+        removed = true;
+        writer.join();
+
+        EXPECT_GT(calls, 0);
+        EXPECT_EQ(late_calls, 0);
+    }
+}
