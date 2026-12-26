@@ -58,7 +58,8 @@ logcoe/
 ├── include/
 │   └── logcoe.hpp                      # Public API header
 ├── src/
-│   └── logcoe.cpp                      # Implementation
+│   ├── logcoe.cpp                      # Implementation
+│   └── test_seams.hpp                  # Test-only hooks
 ├── tests/
 │   ├── CMakeLists.txt
 │   ├── main.cpp                        # Test runner
@@ -66,6 +67,7 @@ logcoe/
 │   ├── logcoe_thread_tests.cpp         # Thread safety tests
 │   ├── logcoe_strip_tests.cpp          # Stub tests, stripped configs only
 │   └── support/
+│       ├── console_guard.hpp           # Restores the console and forces terminal detection
 │       └── counted_value.hpp           # Counts how often a value is formatted
 ├── docs/
 └── .github/workflows/

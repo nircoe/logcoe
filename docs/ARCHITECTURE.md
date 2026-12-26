@@ -37,7 +37,7 @@ Format calls are header templates, see [Format-style Calls](#format-style-calls)
 ### Implementation (`src/logcoe.cpp`)
 
 Each logger holds its state as private members of `logger`: tag, console stream, file stream, reserved path,
-sinks, a level for each kind of output, the time format and a moved-from flag.\
+sinks, a level for each kind of output, the time format, the color mode, a cached color flag and a moved-from flag.\
 Private members do the writing and the file handling, and expect the mutex to be held.\
 Helpers that need no logger are free functions in an anonymous namespace.
 
@@ -47,7 +47,7 @@ Each thread also has a flag that is set while it runs sinks, see [Sinks](#sinks)
 
 ### Logger Lifetime
 
-- A new logger logs to `std::cout` at `debug`, with file output off and no sinks.
+- A new logger logs to `std::cout` at `debug`, with color mode `automatic`, file output off and no sinks.
 - Copying is deleted.\
   Moving transfers the whole logger, including its file, its sinks and their level.\
   Move assignment destroys the target's old sinks after it unlocks.
@@ -133,6 +133,25 @@ A moved-from logger behaves as described in [Logger Lifetime](#logger-lifetime),
   mutex.\
   The GUI thread waits for the logger mutex, which the sink's thread holds, so both wait forever
 
+## Console Color
+
+`update_color()` decides whether console lines are colored and caches the result in the logger.\
+It runs in the constructor, `set_console_output` and `set_console_color`, so a log line does not read the
+environment or ask the system about the terminal.
+
+In `automatic` mode a line is colored only when all of these hold:
+
+- The console stream is `std::cout`, `std::cerr` or `std::clog`.\
+  The check compares the stream object, so a `rdbuf()` redirect is not seen
+- `NO_COLOR` is unset or empty, and `TERM` is not `dumb`
+- The build is not Emscripten
+- `stdout` or `stderr` is a terminal (`isatty`), or on Windows a console that accepts virtual terminal mode
+
+The color codes are added around the `[LEVEL]` field only at the console write, so the file and the sinks get the
+plain line.\
+The line is written in one go, so other output can't land inside the color.\
+Escape codes in the message are left as they are.
+
 ## Log File Paths
 
 No two loggers can write to the same file.\
@@ -165,6 +184,11 @@ The time in the name does not depend on `set_time_format`.
 
 ### Time Formatting
 Local time comes from `localtime_s` on Windows and `localtime_r` on Linux and macOS, the thread-safe variants.
+
+### Console Color
+- On Windows, `automatic` and `always` enable virtual terminal mode on a standard stream that is a console.\
+  The mode is not restored, other loggers and the application may still write colors to the same console
+- Under Emscripten `automatic` is always plain, `isatty` can be true while the output goes to the web console
 
 ### File System Operations
 - `set_file_output` creates missing parent directories and truncates an existing file
@@ -248,8 +272,8 @@ info(message)  (see Logging Process)
 - A sink that throws is caught and reported, and the other sinks still run.\
   The "Sink threw an exception" report goes to the console and file only
 - Write failures: ignored silently
-- `[logcoe] ERROR` messages are logged at `error` to the outputs of the logger that failed, sinks included
-  (except the sink exception report)
+- logcoe's own errors are logged as `[timestamp] [ERROR] [logcoe]: <message>` to the outputs of the logger
+  that failed, sinks included (except the sink exception report)
 
 ## Performance Characteristics
 

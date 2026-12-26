@@ -15,7 +15,6 @@
 
 - Asynchronous logging
 - Custom log formatters and templates
-- ANSI color support for console output
 - Log filtering by pattern
 - Log compression and archival
 
