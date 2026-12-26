@@ -13,6 +13,7 @@
     #include <unistd.h>
 #endif
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
@@ -138,23 +139,9 @@ namespace
             std::unreachable();
         }
 
-        constexpr std::string_view get_log_level_color(log_level level)
-        {
-            switch (level)
-            {
-                case log_level::debug:
-                    return "\x1b[90m";
-                case log_level::info:
-                    return "\x1b[32m";
-                case log_level::warning:
-                    return "\x1b[33m";
-                case log_level::error:
-                    return "\x1b[31m";
-                case log_level::none:
-                    return "";
-            }
-            std::unreachable();
-        }
+        // Indexed by log_level
+        constexpr std::array<std::string_view, 5> LOG_LEVEL_COLORS = {"\x1b[90m", "\x1b[32m", "\x1b[33m", "\x1b[31m",
+                                                                      ""};
 
         // nullptr for any other stream
         std::FILE *get_standard_file(const std::ostream &stream)
@@ -279,7 +266,7 @@ namespace logcoe
                 // Written in one go, so other output can't land inside the color
                 std::string colored = line.m_text;
                 colored.insert(colored.find(']', line.m_field_start) + 1, "\x1b[0m");
-                colored.insert(line.m_field_start, ::internal::get_log_level_color(level));
+                colored.insert(line.m_field_start, ::internal::LOG_LEVEL_COLORS[std::to_underlying(level)]);
                 *m_console_stream << colored << '\n';
             }
             else
