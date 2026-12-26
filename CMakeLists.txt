@@ -26,6 +26,7 @@ add_library(logcoe STATIC src/logcoe.cpp)
 target_compile_definitions(logcoe
     PRIVATE
         $<${logcoe_is_stripped}:LOGCOE_STRIP>
+        $<$<BOOL:${LOGCOE_BUILD_TESTS}>:LOGCOE_BUILD_TESTS>
 )
 
 target_include_directories(logcoe

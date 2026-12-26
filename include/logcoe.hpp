@@ -148,6 +148,7 @@ namespace logcoe
         log_level m_file_level = log_level::debug;
         log_level m_sink_level = log_level::debug;
         color_mode m_color_mode = color_mode::automatic;
+        bool m_is_color_enabled = false;
         bool m_is_moved_from = false;
 
         // The private helpers expect the global mutex to be held
@@ -161,6 +162,7 @@ namespace logcoe
         void log(log_level level, std::string_view message);
         [[nodiscard]] std::expected<void, error_reason> open_file(const std::string &filename);
         void close_file();
+        void update_color();
 
     public:
         explicit logger(std::string tag);
@@ -173,8 +175,10 @@ namespace logcoe
         void set_log_level(log_level level);
         void set_log_level(log_level level, log_output target);
         void set_console_output(std::ostream &stream);
-        // always colors the [LEVEL] field of console lines, never and automatic write plain text.
-        // File and sink text get no color codes
+        // always colors the [LEVEL] field of console lines and never doesn't. automatic colors it only when the stream
+        // is std::cout, std::cerr or std::clog on a terminal, and stays plain with a non-empty NO_COLOR, TERM=dumb or
+        // on Emscripten. That is checked when the logger is made and when the stream or the mode is set, not on each
+        // line. File and sink text get no color codes
         void set_console_color(color_mode mode);
         // Creates missing parent directories. Fails with file_in_use when another logger holds the file.
         // Misses hard links, and names that differ only in case on a case-insensitive file system.

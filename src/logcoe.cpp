@@ -1,7 +1,22 @@
 #include <logcoe.hpp>
+#include "test_seams.hpp"
+#ifdef _WIN32
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #ifndef WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+    #endif
+    #include <io.h>
+    #include <windows.h>
+#else
+    #include <unistd.h>
+#endif
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <exception>
 #include <filesystem>
@@ -9,6 +24,7 @@
 #include <fstream>
 #include <iostream>
 #include <mutex>
+#include <ostream>
 #include <set>
 #include <string>
 #include <string_view>
@@ -30,6 +46,9 @@ namespace
     };
 
     thread_local bool g_is_in_sink = false;
+    #ifdef LOGCOE_BUILD_TESTS
+    bool g_is_terminal_forced = false;
+    #endif
 
     struct sink_guard
     {
@@ -137,12 +156,73 @@ namespace
             std::unreachable();
         }
 
+        // nullptr for any other stream
+        std::FILE *get_standard_file(const std::ostream &stream)
+        {
+            if (&stream == &std::cout) return stdout;
+            if (&stream == &std::cerr || &stream == &std::clog) return stderr;
+            return nullptr;
+        }
+
+        std::string get_env(const char *name)
+        {
+    #ifdef _MSC_VER
+            char *value = nullptr;
+            std::size_t size = 0;
+            if (_dupenv_s(&value, &size, name) != 0 || !value) return {};
+            std::string result = value;
+            std::free(value);
+            return result;
+    #else
+            const char *value = std::getenv(name);
+            return value ? value : "";
+    #endif
+        }
+
+    #ifdef _WIN32
+        // False when the file is not a console, or the console can't show color codes.
+        // The mode is not restored, other loggers and the app may still write colors to the same console
+        bool enable_virtual_terminal(std::FILE *file)
+        {
+            const auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(file)));
+            DWORD mode = 0;
+            if (!GetConsoleMode(handle, &mode)) return false;
+            return (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) ||
+                   SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+        }
+    #endif
+
+        bool is_color_terminal(std::FILE *file)
+        {
+            if (!file || !get_env("NO_COLOR").empty() || get_env("TERM") == "dumb") return false;
+    #ifdef __EMSCRIPTEN__
+            // isatty() can be true here while the output goes to the web console, which may show the codes as text
+            return false;
+    #else
+        #ifdef LOGCOE_BUILD_TESTS
+            if (g_is_terminal_forced) return true;
+        #endif
+        #ifdef _WIN32
+            return enable_virtual_terminal(file);
+        #else
+            return isatty(fileno(file));
+        #endif
+    #endif
+        }
+
     } // namespace internal
 } // namespace
 #endif
 
 namespace logcoe
 {
+#if defined(LOGCOE_BUILD_TESTS) && !defined(LOGCOE_STRIP)
+    namespace internal
+    {
+        void force_terminal(bool is_forced) { g_is_terminal_forced = is_forced; }
+    } // namespace internal
+
+#endif
 #ifdef LOGCOE_STRIP
     logger::logger(std::string) { }
     logger::~logger() = default;
@@ -194,7 +274,7 @@ namespace logcoe
     {
         if (console_accepts(level))
         {
-            if (m_color_mode == color_mode::always)
+            if (m_is_color_enabled)
             {
                 // Written in one go, so other output can't land inside the color
                 std::string colored = line.m_text;
@@ -279,7 +359,29 @@ namespace logcoe
         m_file_key.clear();
     }
 
-    logger::logger(std::string tag) : m_tag(std::move(tag)), m_console_stream(&std::cout) { }
+    // The result is cached, so a log line doesn't read the environment or ask the system about the terminal
+    void logger::update_color()
+    {
+        std::FILE *file = m_console_stream ? ::internal::get_standard_file(*m_console_stream) : nullptr;
+        switch (m_color_mode)
+        {
+            case color_mode::automatic:
+                m_is_color_enabled = ::internal::is_color_terminal(file);
+                break;
+            case color_mode::always:
+    #ifdef _WIN32
+                // The codes are written even if this fails
+                if (file) ::internal::enable_virtual_terminal(file);
+    #endif
+                m_is_color_enabled = true;
+                break;
+            case color_mode::never:
+                m_is_color_enabled = false;
+                break;
+        }
+    }
+
+    logger::logger(std::string tag) : m_tag(std::move(tag)), m_console_stream(&std::cout) { update_color(); }
 
     // Doesn't flush the console stream, it may be gone already. A capture that logs from its destructor needs it alive
     logger::~logger()
@@ -318,6 +420,7 @@ namespace logcoe
         m_file_level = other.m_file_level;
         m_sink_level = other.m_sink_level;
         m_color_mode = other.m_color_mode;
+        m_is_color_enabled = other.m_is_color_enabled;
         m_is_moved_from = std::exchange(other.m_is_moved_from, true);
         return *this;
     }
@@ -355,6 +458,7 @@ namespace logcoe
         std::scoped_lock lock(::get_globals().m_mutex);
         if (m_console_stream) m_console_stream->flush();
         m_console_stream = &stream;
+        update_color();
     }
 
     void logger::set_console_color(color_mode mode)
@@ -362,6 +466,7 @@ namespace logcoe
         if (m_is_moved_from || g_is_in_sink) return;
         std::scoped_lock lock(::get_globals().m_mutex);
         m_color_mode = mode;
+        update_color();
     }
 
     std::expected<void, error_reason> logger::set_file_output(const std::string &filename)

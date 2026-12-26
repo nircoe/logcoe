@@ -1,5 +1,6 @@
 #include <logcoe.hpp>
 #include <gtest/gtest.h>
+#include <support/console_guard.hpp>
 #include <support/counted_value.hpp>
 #include <atomic>
 #include <chrono>
@@ -7,8 +8,10 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <regex>
 #include <sstream>
@@ -1208,6 +1211,111 @@ TEST_F(LogcoeTests, ConsoleColor)
 
         EXPECT_EQ(m_test_stream.str(), "[TIME] \x1b[31m[ERROR]\x1b[0m [logcoe]: Invalid time format provided: \"\". "
                                        "Keeping the current format\n");
+    }
+}
+
+//==============================================================================
+//                        Automatic Color
+//==============================================================================
+
+TEST_F(LogcoeTests, AutomaticColor)
+{
+    console_guard console;
+    const std::string colored = "[TIME] \x1b[32m[INFO]\x1b[0m [lib]: x\n";
+    const std::string plain = "[TIME] [INFO] [lib]: x\n";
+
+    auto expect_on_standard_streams = [&](const std::string &expected)
+    {
+        for (auto *stream : {&std::cout, &std::cerr, &std::clog})
+        {
+            console.clear();
+            logcoe::logger log("lib");
+            ASSERT_TRUE(log.set_time_format("TIME").has_value());
+            log.set_console_output(*stream);
+
+            log.info("x");
+
+            EXPECT_EQ(console.text(*stream), expected);
+        }
+    };
+
+    // Test 1: a terminal gets color on cout, cerr and clog
+    {
+        expect_on_standard_streams(colored);
+    }
+
+    // Test 2: NO_COLOR and a dumb terminal stay plain, an empty NO_COLOR doesn't count
+    {
+        set_env("NO_COLOR", "1");
+        expect_on_standard_streams(plain);
+
+        set_env("NO_COLOR", std::nullopt);
+        set_env("TERM", "dumb");
+        expect_on_standard_streams(plain);
+
+        set_env("TERM", "xterm");
+        set_env("NO_COLOR", "");
+        expect_on_standard_streams(colored);
+    }
+
+    // Test 3: a custom stream stays plain
+    {
+        m_test_stream.str("");
+        logcoe::logger log("lib");
+        ASSERT_TRUE(log.set_time_format("TIME").has_value());
+        log.set_console_output(m_test_stream);
+
+        log.info("x");
+
+        EXPECT_EQ(m_test_stream.str(), plain);
+    }
+
+    // Test 4: a new logger and set_console_color check again, always and never ignore the environment
+    {
+        set_env("NO_COLOR", std::nullopt);
+        console.clear();
+        logcoe::logger log("lib");
+        ASSERT_TRUE(log.set_time_format("TIME").has_value());
+        log.info("x");
+        EXPECT_EQ(console.text(std::cout), colored);
+
+        set_env("NO_COLOR", "1");
+        console.clear();
+        log.set_console_color(logcoe::color_mode::automatic);
+        log.info("x");
+        EXPECT_EQ(console.text(std::cout), plain);
+
+        console.clear();
+        log.set_console_color(logcoe::color_mode::always);
+        log.info("x");
+        EXPECT_EQ(console.text(std::cout), colored);
+
+        set_env("NO_COLOR", std::nullopt);
+        console.clear();
+        log.set_console_color(logcoe::color_mode::never);
+        log.info("x");
+        EXPECT_EQ(console.text(std::cout), plain);
+    }
+
+    // Test 5: a move keeps the cached result
+    {
+        set_env("NO_COLOR", std::nullopt);
+        console.clear();
+        logcoe::logger colored_source("lib");
+        ASSERT_TRUE(colored_source.set_time_format("TIME").has_value());
+        set_env("NO_COLOR", "1");
+        logcoe::logger colored_target(std::move(colored_source));
+        colored_target.info("x");
+        EXPECT_EQ(console.text(std::cout), colored);
+
+        console.clear();
+        logcoe::logger plain_source("lib");
+        ASSERT_TRUE(plain_source.set_time_format("TIME").has_value());
+        set_env("NO_COLOR", std::nullopt);
+        logcoe::logger plain_target("other");
+        plain_target = std::move(plain_source);
+        plain_target.info("x");
+        EXPECT_EQ(console.text(std::cout), plain);
     }
 }
 
