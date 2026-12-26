@@ -12,6 +12,7 @@
 #include <ostream>
 #include <regex>
 #include <sstream>
+#include <stdexcept>
 #include <streambuf>
 #include <string>
 #include <string_view>
@@ -63,6 +64,22 @@ namespace
     {
         return !result.has_value() && result.error() == logcoe::error_reason::file_in_use;
     }
+
+    logcoe::sink_function record_to(std::vector<std::string> &lines)
+    {
+        return [&lines](logcoe::log_level, std::string_view text) { lines.emplace_back(text); };
+    }
+
+    class logs_on_destroy
+    {
+        logcoe::logger &m_log;
+
+    public:
+        explicit logs_on_destroy(logcoe::logger &log) : m_log(log) { }
+        ~logs_on_destroy() { m_log.info("capture destroyed"); }
+        logs_on_destroy(const logs_on_destroy &) = delete;
+        logs_on_destroy &operator=(const logs_on_destroy &) = delete;
+    };
 } // namespace
 
 //==============================================================================
@@ -1074,6 +1091,521 @@ TEST_F(LogcoeTests, Move)
         EXPECT_EQ(target.get_log_level(logcoe::log_output::console), logcoe::log_level::warning);
         EXPECT_EQ(target.get_log_level(logcoe::log_output::file), logcoe::log_level::error);
         EXPECT_TRUE(m_test_stream.str().contains("[moved-format] [WARNING] [source]: kept"));
+    }
+}
+
+//==============================================================================
+//                        Sinks
+//==============================================================================
+
+TEST_F(LogcoeTests, SinkOutput)
+{
+    // Test 1: a sink gets the level and the same text as the console, without the newline
+    {
+        std::vector<logcoe::log_level> levels;
+        std::vector<std::string> lines;
+        logcoe::logger log("lib");
+        log.set_console_output(m_test_stream);
+        ASSERT_TRUE(log.set_time_format("TIME").has_value());
+        const auto id = log.add_sink([&](logcoe::log_level level, std::string_view text)
+        {
+            levels.push_back(level);
+            lines.emplace_back(text);
+        });
+        EXPECT_NE(id, 0u);
+
+        log.debug("a");
+        log.info("b {}", 2);
+        log.warning("c");
+        log.error("d");
+
+        const std::vector<logcoe::log_level> expected_levels = {logcoe::log_level::debug, logcoe::log_level::info,
+                                                                logcoe::log_level::warning, logcoe::log_level::error};
+        const std::vector<std::string> expected_lines = {"[TIME] [DEBUG] [lib]: a", "[TIME] [INFO] [lib]: b 2",
+                                                         "[TIME] [WARNING] [lib]: c", "[TIME] [ERROR] [lib]: d"};
+        EXPECT_EQ(levels, expected_levels);
+        EXPECT_EQ(lines, expected_lines);
+        EXPECT_EQ(m_test_stream.str(), lines[0] + '\n' + lines[1] + '\n' + lines[2] + '\n' + lines[3] + '\n');
+    }
+
+    // Test 2: sinks run after the console and the file, in the order they were added
+    {
+        m_test_stream.str("");
+        const auto file = unique_file();
+        std::vector<int> order;
+        logcoe::logger log("lib");
+        log.set_console_output(m_test_stream);
+        ASSERT_TRUE(log.set_file_output(file).has_value());
+        log.add_sink([&](logcoe::log_level, std::string_view)
+        {
+            EXPECT_TRUE(m_test_stream.str().contains("hello"));
+            EXPECT_TRUE(read_file(file).contains("hello"));
+            order.push_back(1);
+        });
+        log.add_sink([&order](logcoe::log_level, std::string_view) { order.push_back(2); });
+        log.add_sink([&order](logcoe::log_level, std::string_view) { order.push_back(3); });
+
+        log.info("hello");
+
+        EXPECT_EQ(order, (std::vector<int>{1, 2, 3}));
+    }
+
+    // Test 3: a logger with only a sink is enabled and formats its calls
+    {
+        std::vector<std::string> lines;
+        logcoe::logger log("lib");
+        log.disable_console_output();
+        EXPECT_FALSE(log.is_enabled(logcoe::log_level::info));
+        log.add_sink(record_to(lines));
+        g_format_count = 0;
+
+        EXPECT_TRUE(log.is_enabled(logcoe::log_level::info));
+        EXPECT_FALSE(log.is_enabled(logcoe::log_level::none));
+        log.info("{}", counted_value{});
+
+        EXPECT_EQ(g_format_count, 1);
+        ASSERT_EQ(lines.size(), 1u);
+        EXPECT_TRUE(lines[0].ends_with("[INFO] [lib]: counted"));
+    }
+
+    // Test 4: setter errors reach the sink
+    {
+        const auto held = unique_file();
+        const auto parent = unique_file();
+        std::ofstream(parent) << '\n';
+        std::vector<std::string> lines;
+        logcoe::logger owner("owner");
+        logcoe::logger log("lib");
+        owner.disable_console_output();
+        log.disable_console_output();
+        ASSERT_TRUE(owner.set_file_output(held).has_value());
+        log.add_sink(record_to(lines));
+
+        EXPECT_FALSE(log.set_file_output(held).has_value());
+        EXPECT_FALSE(log.set_file_output(parent + "/test.log").has_value());
+        EXPECT_FALSE(log.set_time_format("").has_value());
+
+        ASSERT_EQ(lines.size(), 3u);
+        EXPECT_TRUE(lines[0].starts_with("[logcoe] ERROR: Log file already in use"));
+        EXPECT_TRUE(lines[1].starts_with("[logcoe] ERROR: Failed to open log file"));
+        EXPECT_TRUE(lines[2].starts_with("[logcoe] ERROR: Invalid time format"));
+    }
+
+    // Test 5: console and file text is the same with and without a sink
+    {
+        const auto plain_file = unique_file();
+        const auto sink_file = unique_file();
+        std::stringstream plain_stream;
+        std::stringstream sink_stream;
+        std::vector<std::string> lines;
+        logcoe::logger plain("lib");
+        logcoe::logger with_sink("lib");
+        plain.set_console_output(plain_stream);
+        with_sink.set_console_output(sink_stream);
+        ASSERT_TRUE(plain.set_file_output(plain_file).has_value());
+        ASSERT_TRUE(with_sink.set_file_output(sink_file).has_value());
+        with_sink.add_sink(record_to(lines));
+
+        for (auto *log : {&plain, &with_sink})
+        {
+            ASSERT_TRUE(log->set_time_format("TIME").has_value());
+            log->info("first");
+            log->error("second {}", 2);
+        }
+
+        EXPECT_EQ(plain_stream.str(), "[TIME] [INFO] [lib]: first\n[TIME] [ERROR] [lib]: second 2\n");
+        EXPECT_EQ(sink_stream.str(), plain_stream.str());
+        EXPECT_EQ(read_file(plain_file), plain_stream.str());
+        EXPECT_EQ(read_file(sink_file), plain_stream.str());
+        EXPECT_EQ(lines.size(), 2u);
+    }
+}
+
+TEST_F(LogcoeTests, SinkRemoval)
+{
+    // Test 1: removing one of several keeps the others
+    {
+        std::vector<std::string> first;
+        std::vector<std::string> second;
+        std::vector<std::string> third;
+        logcoe::logger log("lib");
+        log.disable_console_output();
+        log.add_sink(record_to(first));
+        const auto id = log.add_sink(record_to(second));
+        log.add_sink(record_to(third));
+
+        log.info("before");
+        log.remove_sink(id);
+        log.info("after");
+
+        EXPECT_EQ(first.size(), 2u);
+        EXPECT_EQ(second.size(), 1u);
+        EXPECT_EQ(third.size(), 2u);
+    }
+
+    // Test 2: an unknown id is ignored, also one from another logger
+    {
+        std::vector<std::string> lines;
+        logcoe::logger log("lib");
+        logcoe::logger other("other");
+        log.disable_console_output();
+        const auto id = log.add_sink(record_to(lines));
+        const auto other_id = other.add_sink(record_to(lines));
+
+        EXPECT_NE(id, other_id);
+        log.remove_sink(0);
+        log.remove_sink(other_id);
+        log.info("still here");
+
+        EXPECT_EQ(lines.size(), 1u);
+    }
+
+    // Test 3: an empty function is not added
+    {
+        logcoe::logger log("lib");
+        log.disable_console_output();
+
+        EXPECT_EQ(log.add_sink({}), 0u);
+        EXPECT_FALSE(log.is_enabled(logcoe::log_level::error));
+    }
+}
+
+TEST_F(LogcoeTests, SinkLevels)
+{
+    // Test 1: the sink level filters only the sinks, and can be set before the first one
+    {
+        std::vector<std::string> lines;
+        logcoe::logger log("lib");
+        log.set_console_output(m_test_stream);
+        log.set_log_level(logcoe::log_level::warning, logcoe::log_output::sink);
+        log.add_sink(record_to(lines));
+
+        log.info("low");
+        log.warning("high");
+
+        ASSERT_EQ(lines.size(), 1u);
+        EXPECT_TRUE(lines[0].contains("high"));
+        EXPECT_TRUE(m_test_stream.str().contains("low"));
+        EXPECT_EQ(log.get_log_level(logcoe::log_output::sink), logcoe::log_level::warning);
+        EXPECT_EQ(log.get_log_level(logcoe::log_output::console), logcoe::log_level::debug);
+        EXPECT_EQ(log.get_log_level(logcoe::log_output::file), logcoe::log_level::debug);
+    }
+
+    // Test 2: get_log_level counts the sink level only while there is a sink
+    {
+        std::vector<std::string> lines;
+        logcoe::logger log("lib");
+        log.set_log_level(logcoe::log_level::error);
+        log.set_log_level(logcoe::log_level::info, logcoe::log_output::sink);
+        EXPECT_EQ(log.get_log_level(), logcoe::log_level::error);
+
+        const auto id = log.add_sink(record_to(lines));
+        EXPECT_EQ(log.get_log_level(), logcoe::log_level::info);
+
+        log.remove_sink(id);
+        EXPECT_EQ(log.get_log_level(), logcoe::log_level::error);
+    }
+
+    // Test 3: set_log_level without a target sets the sink level too
+    {
+        std::vector<std::string> lines;
+        logcoe::logger log("lib");
+        log.disable_console_output();
+        log.add_sink(record_to(lines));
+
+        log.set_log_level(logcoe::log_level::none);
+        log.error("hidden");
+
+        EXPECT_EQ(log.get_log_level(logcoe::log_output::sink), logcoe::log_level::none);
+        EXPECT_FALSE(log.is_enabled(logcoe::log_level::error));
+        EXPECT_TRUE(lines.empty());
+    }
+}
+
+TEST_F(LogcoeTests, SinkExceptions)
+{
+    // Test 1: a throwing sink is reported to the console and the file only, and the next sink still runs
+    {
+        const auto file = unique_file();
+        std::vector<std::string> before;
+        std::vector<std::string> after;
+        logcoe::logger log("lib");
+        log.set_console_output(m_test_stream);
+        ASSERT_TRUE(log.set_file_output(file).has_value());
+        ASSERT_TRUE(log.set_time_format("TIME").has_value());
+        log.add_sink(record_to(before));
+        log.add_sink([](logcoe::log_level, std::string_view) { throw std::runtime_error("boom"); });
+        log.add_sink([](logcoe::log_level, std::string_view) { throw 7; });
+        log.add_sink(record_to(after));
+
+        log.info("hello");
+
+        const std::string line = "[TIME] [INFO] [lib]: hello";
+        const std::string expected = line + "\n[logcoe] ERROR: Sink threw an exception: boom\n" +
+                                     "[logcoe] ERROR: Sink threw an exception: unknown exception\n";
+        EXPECT_EQ(m_test_stream.str(), expected);
+        EXPECT_EQ(read_file(file), expected);
+        EXPECT_EQ(before, std::vector<std::string>{line});
+        EXPECT_EQ(after, std::vector<std::string>{line});
+
+        log.info("again");
+        EXPECT_EQ(after.size(), 2u);
+    }
+}
+
+TEST_F(LogcoeTests, InsideSink)
+{
+    const auto file = unique_file();
+    const auto other_file = unique_file();
+    const auto refused_file = unique_file();
+    std::stringstream other_stream;
+    std::stringstream refused_stream;
+    logcoe::logger log("lib");
+    logcoe::logger other("other");
+    log.set_console_output(m_test_stream);
+    other.set_console_output(other_stream);
+    ASSERT_TRUE(log.set_file_output(file).has_value());
+    ASSERT_TRUE(other.set_file_output(other_file).has_value());
+    for (auto *target : {&log, &other})
+    {
+        ASSERT_TRUE(target->set_time_format("TIME").has_value());
+        target->set_log_level(logcoe::log_level::info, logcoe::log_output::file);
+        target->set_log_level(logcoe::log_level::debug, logcoe::log_output::sink);
+    }
+    const auto log_path = log.get_file_path();
+    const auto other_path = other.get_file_path();
+
+    int log_calls = 0;
+    int other_calls = 0;
+    int refused_calls = 0;
+    bool is_active = true;
+    logcoe::sink_id log_id = 0;
+    logcoe::sink_id other_id = 0;
+
+    auto use_logger = [&](logcoe::logger &target, logcoe::sink_id id, const std::filesystem::path &path)
+    {
+        target.debug("dropped");
+        target.info("dropped");
+        target.warning("dropped");
+        target.error("dropped");
+        g_format_count = 0;
+        target.debug("dropped {}", counted_value{});
+        target.info("dropped {}", counted_value{});
+        target.warning("dropped {}", counted_value{});
+        target.error("dropped {}", counted_value{});
+        EXPECT_EQ(g_format_count, 0);
+        EXPECT_FALSE(target.is_enabled(logcoe::log_level::error));
+
+        EXPECT_EQ(target.add_sink([&refused_calls](logcoe::log_level, std::string_view) { ++refused_calls; }), 0u);
+        target.remove_sink(id);
+        target.set_log_level(logcoe::log_level::none);
+        target.set_log_level(logcoe::log_level::none, logcoe::log_output::console);
+        target.set_console_output(refused_stream);
+        target.disable_console_output();
+        target.disable_file_output();
+        const auto file_result = target.set_file_output(refused_file);
+        const auto time_result = target.set_time_format("");
+        ASSERT_FALSE(file_result.has_value());
+        ASSERT_FALSE(time_result.has_value());
+        EXPECT_EQ(file_result.error(), logcoe::error_reason::called_from_sink);
+        EXPECT_EQ(time_result.error(), logcoe::error_reason::called_from_sink);
+        EXPECT_FALSE(target.set_time_format("CHANGED").has_value());
+
+        EXPECT_EQ(target.get_log_level(), logcoe::log_level::debug);
+        EXPECT_EQ(target.get_log_level(logcoe::log_output::file), logcoe::log_level::info);
+        EXPECT_EQ(target.get_file_path(), path);
+    };
+
+    log_id = log.add_sink([&](logcoe::log_level, std::string_view)
+    {
+        ++log_calls;
+        if (!is_active) return;
+        use_logger(log, log_id, log_path);
+        use_logger(other, other_id, other_path);
+    });
+    other_id = other.add_sink([&other_calls](logcoe::log_level, std::string_view) { ++other_calls; });
+
+    // Test 1: nothing a sink does to its own logger or another one has an effect
+    {
+        log.info("first");
+        is_active = false;
+
+        EXPECT_EQ(log_calls, 1);
+        EXPECT_EQ(other_calls, 0);
+        EXPECT_EQ(m_test_stream.str(), "[TIME] [INFO] [lib]: first\n");
+        EXPECT_TRUE(other_stream.str().empty());
+        EXPECT_FALSE(std::filesystem::exists(refused_file));
+        EXPECT_EQ(log.get_file_path(), log_path);
+        EXPECT_EQ(other.get_file_path(), other_path);
+        for (const auto *target : {&log, &other})
+        {
+            EXPECT_EQ(target->get_log_level(logcoe::log_output::console), logcoe::log_level::debug);
+            EXPECT_EQ(target->get_log_level(logcoe::log_output::file), logcoe::log_level::info);
+            EXPECT_EQ(target->get_log_level(logcoe::log_output::sink), logcoe::log_level::debug);
+        }
+    }
+
+    // Test 2: both loggers work again after the call, with the same outputs
+    {
+        log.info("second");
+        other.info("second {}", 2);
+
+        EXPECT_EQ(log_calls, 2);
+        EXPECT_EQ(other_calls, 1);
+        EXPECT_EQ(refused_calls, 0);
+        EXPECT_EQ(m_test_stream.str(), "[TIME] [INFO] [lib]: first\n[TIME] [INFO] [lib]: second\n");
+        EXPECT_EQ(other_stream.str(), "[TIME] [INFO] [other]: second 2\n");
+        EXPECT_EQ(read_file(file), m_test_stream.str());
+        EXPECT_EQ(read_file(other_file), other_stream.str());
+        EXPECT_TRUE(refused_stream.str().empty());
+        EXPECT_TRUE(log.is_enabled(logcoe::log_level::debug));
+    }
+
+    // Test 3: the setters of a moved-from logger still succeed there
+    {
+        logcoe::logger from("from");
+        logcoe::logger to(std::move(from));
+        bool was_called = false;
+        to.disable_console_output();
+        to.add_sink([&](logcoe::log_level, std::string_view)
+        {
+            was_called = true;
+            EXPECT_TRUE(from.set_file_output(refused_file).has_value());
+            EXPECT_TRUE(from.set_time_format("").has_value());
+        });
+
+        to.info("x");
+
+        EXPECT_TRUE(was_called);
+        EXPECT_FALSE(std::filesystem::exists(refused_file));
+    }
+}
+
+TEST_F(LogcoeTests, SinkCaptureDestructor)
+{
+    auto sink_holding = [](std::shared_ptr<logs_on_destroy> guard)
+    { return [guard = std::move(guard)](logcoe::log_level, std::string_view) { }; };
+
+    // Test 1: remove_sink destroys the capture, which can log through the same logger
+    {
+        logcoe::logger log("lib");
+        log.set_console_output(m_test_stream);
+        const auto id = log.add_sink(sink_holding(std::make_shared<logs_on_destroy>(log)));
+        EXPECT_TRUE(m_test_stream.str().empty());
+
+        log.remove_sink(id);
+
+        EXPECT_TRUE(m_test_stream.str().contains("[INFO] [lib]: capture destroyed"));
+    }
+
+    // Test 2: move assignment destroys the captures of the target
+    {
+        m_test_stream.str("");
+        logcoe::logger target("target");
+        logcoe::logger source("source");
+        source.set_console_output(m_test_stream);
+        target.add_sink(sink_holding(std::make_shared<logs_on_destroy>(target)));
+
+        target = std::move(source);
+
+        EXPECT_TRUE(m_test_stream.str().contains("[INFO] [source]: capture destroyed"));
+    }
+
+    // Test 3: destroying the logger, with captures that log through it and through another one
+    {
+        m_test_stream.str("");
+        std::stringstream other_stream;
+        logcoe::logger other("other");
+        other.set_console_output(other_stream);
+        {
+            logcoe::logger log("lib");
+            log.set_console_output(m_test_stream);
+            log.add_sink(sink_holding(std::make_shared<logs_on_destroy>(log)));
+            log.add_sink(sink_holding(std::make_shared<logs_on_destroy>(other)));
+        }
+
+        EXPECT_TRUE(m_test_stream.str().contains("[INFO] [lib]: capture destroyed"));
+        EXPECT_TRUE(other_stream.str().contains("[INFO] [other]: capture destroyed"));
+    }
+
+    // Test 4: what a capture logs while the logger is destroyed still reaches the file
+    {
+        const std::string file = unique_file();
+        {
+            logcoe::logger log("lib");
+            log.disable_console_output();
+            EXPECT_TRUE(log.set_file_output(file).has_value());
+            log.add_sink(sink_holding(std::make_shared<logs_on_destroy>(log)));
+        }
+
+        EXPECT_TRUE(read_file(file).contains("[INFO] [lib]: capture destroyed"));
+    }
+
+    // Test 5: a file that a capture sets while the logger is destroyed is released
+    {
+        const std::string file = unique_file();
+        {
+            logcoe::logger log("lib");
+            log.disable_console_output();
+            auto sets_file =
+                std::shared_ptr<void>(nullptr, [&](void *) { EXPECT_TRUE(log.set_file_output(file).has_value()); });
+            log.add_sink([guard = std::move(sets_file)](logcoe::log_level, std::string_view) { });
+        }
+
+        logcoe::logger other("other");
+        EXPECT_TRUE(other.set_file_output(file).has_value());
+    }
+}
+
+TEST_F(LogcoeTests, SinkMove)
+{
+    // Test 1: the sinks and their level go with the logger, the source has none
+    {
+        std::vector<std::string> lines;
+        logcoe::logger source("source");
+        source.disable_console_output();
+        source.set_log_level(logcoe::log_level::warning, logcoe::log_output::sink);
+        const auto id = source.add_sink(record_to(lines));
+
+        logcoe::logger target(std::move(source));
+        source.error("ignored");
+        source.remove_sink(id);
+        target.info("low");
+        target.warning("high");
+
+        EXPECT_EQ(source.add_sink(record_to(lines)), 0u);
+        EXPECT_EQ(target.get_log_level(logcoe::log_output::sink), logcoe::log_level::warning);
+        ASSERT_EQ(lines.size(), 1u);
+        EXPECT_TRUE(lines[0].contains("[WARNING] [source]: high"));
+
+        source = logcoe::logger("revived");
+        source.disable_console_output();
+        EXPECT_FALSE(source.is_enabled(logcoe::log_level::error));
+
+        target.remove_sink(id);
+        EXPECT_FALSE(target.is_enabled(logcoe::log_level::error));
+    }
+
+    // Test 2: move assignment drops the old sinks, and their ids don't match the new ones
+    {
+        std::vector<std::string> old_lines;
+        std::vector<std::string> new_lines;
+        logcoe::logger target("target");
+        logcoe::logger source("source");
+        source.disable_console_output();
+        const auto old_id = target.add_sink(record_to(old_lines));
+        const auto new_id = source.add_sink(record_to(new_lines));
+
+        target = std::move(source);
+        target.remove_sink(old_id);
+        target.info("kept");
+
+        EXPECT_TRUE(old_lines.empty());
+        EXPECT_EQ(new_lines.size(), 1u);
+
+        target.remove_sink(new_id);
+        target.info("gone");
+        EXPECT_EQ(new_lines.size(), 1u);
     }
 }
 

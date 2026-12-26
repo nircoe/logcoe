@@ -5,7 +5,9 @@
 ### Prerequisites
 - CMake 3.22+
 - C++23 compiler with `<expected>` and `<format>` (GCC 13+, Clang 17+ with libc++, Xcode 15.3+, MSVC 2022 17.3+)
-- Git, CMake fetches [testcoe](https://github.com/nircoe/testcoe) from GitHub when `LOGCOE_BUILD_TESTS` is ON
+- Git.\
+  When `LOGCOE_BUILD_TESTS` is ON, CMake downloads [testcoe](https://github.com/nircoe/testcoe), a test runner
+  library, which fetches [GoogleTest](https://github.com/google/googletest) with Git
 
 ### Building from Source
 
@@ -141,8 +143,12 @@ Example:
 
 ## Thread Safety Guidelines
 
-1. Every function that accesses logger state or the log file registry holds the global mutex
+1. Every function that accesses logger state, the log file registry or the next sink id holds the global mutex
    (`get_globals().m_mutex`) while it does.
-2. Do not nest locks.\
+2. A public member checks the in-sink flag (`g_is_in_sink`) before it locks.\
+   A sink runs with the mutex already held.
+3. A new member must define what it does inside a sink.\
+   Getters work there, without locking again (`lock_unless_in_sink`).
+4. Do not nest locks.\
    The single mutex is not recursive, so internal helpers must not take it again.
-3. Add a thread safety test for new features that touch shared state.
+5. Add a thread safety test for new features that touch shared state.
