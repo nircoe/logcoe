@@ -81,12 +81,13 @@ The Linux jobs run on `ubuntu-26.04`.\
 The Linux Clang job builds with libc++, because libstdc++'s `<expected>` is incompatible with Clang.
 
 - Windows: MSVC, MinGW (GCC)
-- Linux: GCC, Clang with libc++, Code Coverage (GCC, Debug), Format Check
+- Linux: GCC, Clang with libc++, Code Coverage (GCC, Debug), Format Check,
+  Sanitizers (GCC, Debug, ASan and UBSan)
 - macOS: Apple Clang
 
 The Release jobs also build a second dir with `-DLOGCOE_STRIP_CONFIGS=Release` for the stub tests, and check that
 the stub suite is in the binary.\
-CI does not run sanitizers or benchmarks.
+CI does not run benchmarks.
 
 ### Coverage
 
