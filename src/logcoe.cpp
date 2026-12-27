@@ -24,7 +24,9 @@
 #include <format>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <mutex>
+#include <optional>
 #include <ostream>
 #include <set>
 #include <string>
@@ -49,6 +51,7 @@ namespace
     thread_local bool g_is_in_sink = false;
     #ifdef LOGCOE_BUILD_TESTS
     bool g_is_terminal_forced = false;
+    std::optional<std::time_t> g_forced_time;
     #endif
 
     struct sink_guard
@@ -74,10 +77,16 @@ namespace
     namespace internal
     {
 
-        std::string format_time(const std::string &format)
+        constexpr const char *DEFAULT_TIME_FORMAT = "%d/%m/%Y__%H:%M:%S";
+
+        // Empty when the result doesn't fit or the format writes nothing
+        std::string try_format_time(const char *format)
         {
             auto now = std::chrono::system_clock::now();
             std::time_t time_t_now = std::chrono::system_clock::to_time_t(now);
+    #ifdef LOGCOE_BUILD_TESTS
+            if (g_forced_time) time_t_now = *g_forced_time;
+    #endif
 
             std::tm tm_now;
     #ifdef _WIN32
@@ -87,9 +96,125 @@ namespace
     #endif
 
             char buffer[256];
-            std::strftime(buffer, sizeof(buffer), format.c_str(), &tm_now);
+            // The buffer is not terminated when this returns 0
+            const std::size_t length = std::strftime(buffer, sizeof(buffer), format, &tm_now);
 
-            return std::string(buffer);
+            return std::string(buffer, length);
+        }
+
+        std::string format_time(const std::string &format)
+        {
+            std::string result = try_format_time(format.c_str());
+            return result.empty() ? try_format_time(DEFAULT_TIME_FORMAT) : result;
+        }
+
+        // Length of the color code at the start of the text, 0 when there is none
+        std::size_t get_color_code_length(std::string_view text)
+        {
+            if (!text.starts_with("\x1b[")) return 0;
+            const auto end = text.find_first_not_of("0123456789;:", 2);
+            if (end == std::string_view::npos || text[end] != 'm') return 0;
+            return end + 1;
+        }
+
+        // Length in bytes of the control character at the start of the text, 0 when there is none
+        std::size_t get_control_length(std::string_view text)
+        {
+            const auto first = static_cast<unsigned char>(text[0]);
+            if (first < 0x20 || first == 0x7f) return 1;
+            // U+0080 to U+009F in UTF-8
+            if (first != 0xc2 || text.size() < 2) return 0;
+            const auto second = static_cast<unsigned char>(text[1]);
+            return second >= 0x80 && second <= 0x9f ? 2 : 0;
+        }
+
+        // strftime is undefined for anything else, and MSVC can close the app
+        bool is_valid_time_format(std::string_view format)
+        {
+            for (std::size_t i = 0; i < format.size();)
+            {
+                if (format[i] == '%')
+                {
+                    // No %n, it writes a new line
+                    std::string_view allowed = "aAbBcCdDeFgGhHIjmMprRStTuUVwWxXyYzZ%";
+                    ++i;
+                    if (i < format.size() && (format[i] == 'E' || format[i] == 'O'))
+                        allowed = format[i++] == 'E' ? "cCxXyY" : "deHImMSuUVwWy";
+                    if (i >= format.size() || !allowed.contains(format[i])) return false;
+                    ++i;
+                }
+                else if (const auto length = get_color_code_length(format.substr(i)); length > 0)
+                    i += length;
+                else if (format[i] != '\t' && get_control_length(format.substr(i)) > 0)
+                    return false;
+                else
+                    ++i;
+            }
+            return true;
+        }
+
+        enum class newline_mode
+        {
+            indent,
+            escape
+        };
+
+        // Writes control characters as text. Tabs and color codes stay, new lines depend on the mode
+        std::string escape(std::string_view text, newline_mode mode)
+        {
+            std::string result;
+            result.reserve(text.size());
+            for (std::size_t i = 0; i < text.size();)
+            {
+                const auto rest = text.substr(i);
+                if (const auto length = get_color_code_length(rest); length > 0)
+                {
+                    result += rest.substr(0, length);
+                    i += length;
+                    continue;
+                }
+
+                const auto length = get_control_length(rest);
+                if (rest.starts_with("\r\n"))
+                {
+                    // The new line is handled on the next turn
+                }
+                else if (rest[0] == '\n')
+                    result += mode == newline_mode::indent ? "\n    " : "\\n";
+                else if (rest[0] == '\r')
+                    result += "\\r";
+                else if (length == 0 || rest[0] == '\t')
+                    result += rest[0];
+                else
+                    std::format_to(std::back_inserter(result), "\\x{:02x}",
+                                   static_cast<unsigned char>(rest[length - 1]));
+                i += length == 2 ? 2 : 1;
+            }
+            return result;
+        }
+
+        // False when the write failed. The stream is cleared, so the next write tries again
+        bool write_and_flush(std::ostream &stream, std::string_view line)
+        {
+            try
+            {
+                if (!line.empty()) stream << line << '\n';
+                stream.flush();
+                if (stream.good()) return true;
+                stream.clear();
+            }
+            catch (...)
+            {
+                // The app can turn on stream exceptions
+                stream.clear();
+            }
+            return false;
+        }
+
+        // A stream that is already failed was left that way by the app
+        void flush_console(std::ostream *stream)
+        {
+            if (stream && stream->good()) write_and_flush(*stream, {});
         }
 
         std::filesystem::path make_file_key(const std::string &filename)
@@ -171,7 +296,10 @@ namespace
         // The mode is not restored, other loggers and the app may still write colors to the same console
         bool enable_virtual_terminal(std::FILE *file)
         {
-            const auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(file)));
+            // Negative when stdout or stderr is closed, _get_osfhandle doesn't accept that
+            const int descriptor = _fileno(file);
+            if (descriptor < 0) return false;
+            const auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(descriptor));
             DWORD mode = 0;
             if (!GetConsoleMode(handle, &mode)) return false;
             return (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) ||
@@ -207,6 +335,7 @@ namespace logcoe
     namespace internal
     {
         void force_terminal(bool is_forced) { g_is_terminal_forced = is_forced; }
+        void force_time(std::optional<std::time_t> time) { g_forced_time = time; }
     } // namespace internal
 
 #endif
@@ -237,6 +366,7 @@ namespace logcoe
     void logger::info(std::string_view) { }
     void logger::warning(std::string_view) { }
     void logger::error(std::string_view) { }
+    void logger::log_format(log_level, std::string_view, std::format_args) { }
 #else
     bool logger::console_accepts(log_level level) const { return m_console_stream && level >= m_console_level; }
 
@@ -248,18 +378,25 @@ namespace logcoe
     {
         const std::string timestamp = ::internal::format_time(m_time_format);
         const auto level_name = ::internal::get_log_level_as_string(level);
+        if (message.ends_with('\n')) message.remove_suffix(message.ends_with("\r\n") ? 2 : 1);
+        const std::string safe_message = ::internal::escape(message, ::internal::newline_mode::indent);
 
         log_line line;
-        line.m_text = tag.empty() ? std::format("[{}] [{}]: {}", timestamp, level_name, message)
-                                  : std::format("[{}] [{}] [{}]: {}", timestamp, level_name, tag, message);
+        line.m_text = tag.empty()
+                          ? std::format("[{}] [{}]: {}", timestamp, level_name, safe_message)
+                          : std::format("[{}] [{}] [{}]: {}", timestamp, level_name,
+                                        ::internal::escape(tag, ::internal::newline_mode::escape), safe_message);
+        // Every escape byte left belongs to a color code
+        if (line.m_text.contains('\x1b')) line.m_text += "\x1b[0m";
         // Not searched for, the time format may hold the same text
         line.m_field_start = timestamp.size() + 3;
         return line;
     }
 
-    void logger::write_to_console_and_file(const log_line &line, log_level level)
+    void logger::write_to_console_and_file(const log_line &line, log_level level, std::optional<log_output> skipped)
     {
-        if (console_accepts(level))
+        // A console stream that is already failed was left that way by the app
+        if (skipped != log_output::console && console_accepts(level) && m_console_stream->good())
         {
             if (m_is_color_enabled)
             {
@@ -267,18 +404,14 @@ namespace logcoe
                 std::string colored = line.m_text;
                 colored.insert(colored.find(']', line.m_field_start) + 1, "\x1b[0m");
                 colored.insert(line.m_field_start, ::internal::LOG_LEVEL_COLORS[std::to_underlying(level)]);
-                *m_console_stream << colored << '\n';
+                m_console_health.record(::internal::write_and_flush(*m_console_stream, colored));
             }
             else
-                *m_console_stream << line.m_text << '\n';
-            m_console_stream->flush();
+                m_console_health.record(::internal::write_and_flush(*m_console_stream, line.m_text));
         }
 
-        if (file_accepts(level))
-        {
-            m_file_stream << line.m_text << '\n';
-            m_file_stream.flush();
-        }
+        if (skipped != log_output::file && file_accepts(level))
+            m_file_health.record(::internal::write_and_flush(m_file_stream, line.m_text));
     }
 
     void logger::call_sinks(const std::string &formatted_message, log_level level)
@@ -312,11 +445,60 @@ namespace logcoe
     {
         write_to_console_and_file(line, level);
         if (sink_accepts(level)) call_sinks(line.m_text, level);
+        report_write_failures();
+    }
+
+    // Runs after the sinks returned. From inside their loop it would run them again and drop the in-sink flag early
+    void logger::report_write_failures()
+    {
+        const bool has_console_failed = std::exchange(m_console_health.m_has_report, false);
+        const bool has_file_failed = std::exchange(m_file_health.m_has_report, false);
+
+        auto report = [this](std::string_view message, log_output failed)
+        {
+            const log_line line = make_line(log_level::error, "logcoe", message);
+            write_to_console_and_file(line, log_level::error, failed);
+            if (sink_accepts(log_level::error)) call_sinks(line.m_text, log_level::error);
+        };
+        if (has_console_failed) report("Failed to write to the console", log_output::console);
+        if (has_file_failed) report("Failed to write to the log file", log_output::file);
+
+        // A failure during a report is not reported, that could go on forever
+        m_console_health.m_has_report = false;
+        m_file_health.m_has_report = false;
     }
 
     void logger::log(log_level level, std::string_view message)
     {
         write_to_outputs(make_line(level, m_tag, message), level);
+    }
+
+    void logger::log_format(log_level level, std::string_view fmt, std::format_args args)
+    {
+        if (!is_enabled(level)) return;
+
+        // Formatted without the lock, a formatter may log
+        std::string message;
+        bool has_failed = true;
+        try
+        {
+            message = std::vformat(fmt, args);
+            has_failed = false;
+        }
+        catch (const std::exception &e)
+        {
+            message = std::format("Failed to format message: {}", e.what());
+        }
+        catch (...)
+        {
+            message = "Failed to format message: unknown exception";
+        }
+
+        std::scoped_lock lock(::get_globals().m_mutex);
+        if (has_failed)
+            write_to_outputs(make_line(log_level::error, "logcoe", message), log_level::error);
+        else
+            log(level, message);
     }
 
     std::expected<void, error_reason> logger::open_file(const std::string &filename)
@@ -330,9 +512,9 @@ namespace logcoe
         m_file_stream.open(filename);
         if (!m_file_stream.is_open())
         {
-            write_to_outputs(
-                make_line(log_level::error, "logcoe", std::format("Failed to open log file: {}", filename)),
-                log_level::error);
+            const auto name = ::internal::escape(filename, ::internal::newline_mode::escape);
+            write_to_outputs(make_line(log_level::error, "logcoe", std::format("Failed to open log file: {}", name)),
+                             log_level::error);
             return std::unexpected(error_reason::file_open_failure);
         }
 
@@ -344,6 +526,7 @@ namespace logcoe
         if (m_file_stream.is_open()) m_file_stream.close();
         ::get_globals().m_log_files.erase(m_file_key);
         m_file_key.clear();
+        m_file_health = {};
     }
 
     // The result is cached, so a log line doesn't read the environment or ask the system about the terminal
@@ -368,7 +551,11 @@ namespace logcoe
         }
     }
 
-    logger::logger(std::string tag) : m_tag(std::move(tag)), m_console_stream(&std::cout) { update_color(); }
+    logger::logger(std::string tag)
+        : m_tag(std::move(tag)), m_time_format(::internal::DEFAULT_TIME_FORMAT), m_console_stream(&std::cout)
+    {
+        update_color();
+    }
 
     // Doesn't flush the console stream, it may be gone already. A capture that logs from its destructor needs it alive
     logger::~logger()
@@ -385,8 +572,7 @@ namespace logcoe
         close_file();
     }
 
-    // The empty time format keeps this noexcept constructor from allocating
-    logger::logger(logger &&other) noexcept : m_time_format() { *this = std::move(other); }
+    logger::logger(logger &&other) noexcept { *this = std::move(other); }
 
     logger &logger::operator=(logger &&other) noexcept
     {
@@ -408,6 +594,8 @@ namespace logcoe
         m_sink_level = other.m_sink_level;
         m_color_mode = other.m_color_mode;
         m_is_color_enabled = other.m_is_color_enabled;
+        m_console_health = other.m_console_health;
+        m_file_health = other.m_file_health;
         m_is_moved_from = std::exchange(other.m_is_moved_from, true);
         return *this;
     }
@@ -443,8 +631,9 @@ namespace logcoe
     {
         if (m_is_moved_from || g_is_in_sink) return;
         std::scoped_lock lock(::get_globals().m_mutex);
-        if (m_console_stream) m_console_stream->flush();
+        ::internal::flush_console(m_console_stream);
         m_console_stream = &stream;
+        m_console_health = {};
         update_color();
     }
 
@@ -467,7 +656,8 @@ namespace logcoe
 
         if (key != m_file_key && g.m_log_files.contains(key))
         {
-            write_to_outputs(make_line(log_level::error, "logcoe", std::format("Log file already in use: {}", path)),
+            const auto name = ::internal::escape(path, ::internal::newline_mode::escape);
+            write_to_outputs(make_line(log_level::error, "logcoe", std::format("Log file already in use: {}", name)),
                              log_level::error);
             return std::unexpected(error_reason::file_in_use);
         }
@@ -488,7 +678,7 @@ namespace logcoe
     {
         if (m_is_moved_from || g_is_in_sink) return;
         std::scoped_lock lock(::get_globals().m_mutex);
-        if (m_console_stream) m_console_stream->flush();
+        ::internal::flush_console(m_console_stream);
         m_console_stream = nullptr;
     }
 
@@ -505,21 +695,10 @@ namespace logcoe
         if (g_is_in_sink) return std::unexpected(error_reason::called_from_sink);
         std::scoped_lock lock(::get_globals().m_mutex);
 
-        auto now = std::chrono::system_clock::now();
-        std::time_t time_t_now = std::chrono::system_clock::to_time_t(now);
-        std::tm tm_now;
-    #ifdef _WIN32
-        localtime_s(&tm_now, &time_t_now);
-    #else
-        localtime_r(&time_t_now, &tm_now);
-    #endif
-
-        char buffer[256];
-        std::size_t result = std::strftime(buffer, sizeof(buffer), format.c_str(), &tm_now);
-        if (result == 0)
+        if (!::internal::is_valid_time_format(format) || ::internal::try_format_time(format.c_str()).empty())
         {
-            const auto message =
-                std::format("Invalid time format provided: \"{}\". Keeping the current format", format);
+            const auto message = std::format("Invalid time format provided: \"{}\". Keeping the current format",
+                                             ::internal::escape(format, ::internal::newline_mode::escape));
             write_to_outputs(make_line(log_level::error, "logcoe", message), log_level::error);
             return std::unexpected(error_reason::invalid_time_format);
         }

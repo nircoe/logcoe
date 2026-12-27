@@ -10,6 +10,7 @@
 #include <functional>
 #include <iosfwd>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -138,10 +139,23 @@ namespace logcoe
             std::size_t m_field_start = 0; // where [LEVEL] starts in m_text
         };
 
+        // Tracks one output. m_has_report stays set until the failure is reported to the other outputs
+        struct output_health
+        {
+            bool m_is_failing = false;
+            bool m_has_report = false;
+
+            void record(bool has_worked)
+            {
+                if (!has_worked && !m_is_failing) m_has_report = true;
+                m_is_failing = !has_worked;
+            }
+        };
+
         std::ofstream m_file_stream;
         std::filesystem::path m_file_key;
         std::string m_tag;
-        std::string m_time_format = "%d/%m/%Y__%H:%M:%S";
+        std::string m_time_format;
         std::vector<std::unique_ptr<sink_entry>> m_sinks;
         std::ostream *m_console_stream = nullptr;
         log_level m_console_level = log_level::debug;
@@ -150,15 +164,23 @@ namespace logcoe
         color_mode m_color_mode = color_mode::automatic;
         bool m_is_color_enabled = false;
         bool m_is_moved_from = false;
+        output_health m_console_health;
+        output_health m_file_health;
 
-        // The private helpers expect the global mutex to be held
+        // Takes the mutex itself, the format calls below come in without it
+        void log_format(log_level level, std::string_view fmt, std::format_args args);
+
+        // The private helpers from here on expect the global mutex to be held
         [[nodiscard]] bool console_accepts(log_level level) const;
         [[nodiscard]] bool file_accepts(log_level level) const;
         [[nodiscard]] bool sink_accepts(log_level level) const;
         [[nodiscard]] log_line make_line(log_level level, std::string_view tag, std::string_view message) const;
-        void write_to_console_and_file(const log_line &line, log_level level);
+        void write_to_console_and_file(const log_line &line,
+                                       log_level level,
+                                       std::optional<log_output> skipped = std::nullopt);
         void call_sinks(const std::string &formatted_message, log_level level);
         void write_to_outputs(const log_line &line, log_level level);
+        void report_write_failures();
         void log(log_level level, std::string_view message);
         [[nodiscard]] std::expected<void, error_reason> open_file(const std::string &filename);
         void close_file();
@@ -178,7 +200,7 @@ namespace logcoe
         // always colors the [LEVEL] field of console lines and never doesn't. automatic colors it only when the stream
         // is std::cout, std::cerr or std::clog on a terminal, and stays plain with a non-empty NO_COLOR, TERM=dumb or
         // on Emscripten. That is checked when the logger is made and when the stream or the mode is set, not on each
-        // line. File and sink text get no color codes
+        // line. File and sink text get no level color, color codes from the message stay
         void set_console_color(color_mode mode);
         // Creates missing parent directories. Fails with file_in_use when another logger holds the file.
         // Misses hard links, and names that differ only in case on a case-insensitive file system.
@@ -186,6 +208,7 @@ namespace logcoe
         [[nodiscard]] std::expected<void, error_reason> set_file_output(const std::string &filename);
         void disable_console_output();
         void disable_file_output();
+        // Takes standard strftime specifiers, color codes and tabs.
         // Inside a sink it changes nothing and returns called_from_sink
         [[nodiscard]] std::expected<void, error_reason> set_time_format(const std::string &format);
 
@@ -216,32 +239,28 @@ namespace logcoe
             requires(sizeof...(args_t) > 0)
         void debug(internal::checked_format<std::type_identity_t<args_t>...> fmt, args_t &&...args)
         {
-            if (!is_enabled(log_level::debug)) return;
-            debug(std::format(fmt.value, std::forward<args_t>(args)...));
+            log_format(log_level::debug, fmt.value.get(), std::make_format_args(args...));
         }
 
         template <typename... args_t>
             requires(sizeof...(args_t) > 0)
         void info(internal::checked_format<std::type_identity_t<args_t>...> fmt, args_t &&...args)
         {
-            if (!is_enabled(log_level::info)) return;
-            info(std::format(fmt.value, std::forward<args_t>(args)...));
+            log_format(log_level::info, fmt.value.get(), std::make_format_args(args...));
         }
 
         template <typename... args_t>
             requires(sizeof...(args_t) > 0)
         void warning(internal::checked_format<std::type_identity_t<args_t>...> fmt, args_t &&...args)
         {
-            if (!is_enabled(log_level::warning)) return;
-            warning(std::format(fmt.value, std::forward<args_t>(args)...));
+            log_format(log_level::warning, fmt.value.get(), std::make_format_args(args...));
         }
 
         template <typename... args_t>
             requires(sizeof...(args_t) > 0)
         void error(internal::checked_format<std::type_identity_t<args_t>...> fmt, args_t &&...args)
         {
-            if (!is_enabled(log_level::error)) return;
-            error(std::format(fmt.value, std::forward<args_t>(args)...));
+            log_format(log_level::error, fmt.value.get(), std::make_format_args(args...));
         }
     };
 
