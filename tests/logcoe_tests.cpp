@@ -2533,6 +2533,25 @@ TEST_F(LogcoeTests, FailedFileWrites)
 
         EXPECT_EQ(count_of(m_test_stream.str(), report), 2u);
     }
+
+    // Test 3: an output that fails while it gets a report is reported on the next line
+    {
+        const std::string console_report = "[TIME] [ERROR] [logcoe]: Failed to write to the console";
+        rejecting_buf buf;
+        buf.m_text = report;
+        std::ostream stream(&buf);
+        log.set_console_output(stream);
+        log.info("recovered");
+        {
+            const file_size_guard limit(0);
+            log.info("e");
+        }
+
+        log.info("f");
+
+        EXPECT_EQ(count_of(read_file(file), console_report), 1u);
+        EXPECT_EQ(std::ranges::count(lines, console_report), 1);
+    }
 }
 #endif
 

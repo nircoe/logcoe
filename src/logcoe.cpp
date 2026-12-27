@@ -462,10 +462,6 @@ namespace logcoe
         };
         if (has_console_failed) report("Failed to write to the console", log_output::console);
         if (has_file_failed) report("Failed to write to the log file", log_output::file);
-
-        // A failure during a report is not reported, that could go on forever
-        m_console_health.m_has_report = false;
-        m_file_health.m_has_report = false;
     }
 
     void logger::log(log_level level, std::string_view message)
