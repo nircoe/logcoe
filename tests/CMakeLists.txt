@@ -14,6 +14,7 @@ target_link_libraries(logcoe_tests
 target_include_directories(logcoe_tests
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
+        ${PROJECT_SOURCE_DIR}/src
 )
 
 logcoe_enable_strict_warnings(logcoe_tests)

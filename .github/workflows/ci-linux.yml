@@ -97,7 +97,13 @@ jobs:
           uses: actions/checkout@v7
 
         - name: Check formatting
-          run: git ls-files '*.cpp' '*.hpp' | xargs clang-format --dry-run -Werror
+          run: |
+            clang-format --version
+            git ls-files '*.cpp' '*.hpp' > "$RUNNER_TEMP/files.txt"
+            count=$(wc -l < "$RUNNER_TEMP/files.txt")
+            echo "Checking $count files"
+            if [ "$count" -eq 0 ]; then echo "No files to check"; exit 1; fi
+            xargs -r clang-format --dry-run -Werror < "$RUNNER_TEMP/files.txt"
           shell: bash
 
     coverage:

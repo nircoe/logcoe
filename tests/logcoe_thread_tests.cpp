@@ -291,6 +291,7 @@ TEST_F(LogcoeThreadTests, ConcurrentOutputConfigChange)
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
 
             log.set_console_output(std::cout);
+            log.set_console_color(i % 2 == 0 ? logcoe::color_mode::always : logcoe::color_mode::never);
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
     });

@@ -103,6 +103,7 @@ int main()
 - Thread-safe
 - Log levels debug, info, warning and error, filtered at runtime
 - Console and file output at the same time, each with its own log level
+- [Console colors](#console-colors) by log level
 - [Custom sinks](#custom-sinks): callbacks that get each formatted line, with one log level per logger
 - Log levels, console stream, log file, time format and sinks can change at runtime
 - One public header, built as a static library
@@ -115,7 +116,7 @@ Everything is declared in [`include/logcoe.hpp`](include/logcoe.hpp).
 
 - Create a `logcoe::logger` with its tag.\
   There is no default logger.
-- A new logger logs to `std::cout` at `debug`, with file output off and no sinks.
+- A new logger logs to `std::cout` at `debug`, with automatic [colors](#console-colors), file output off and no sinks.
 - `debug`, `info`, `warning` and `error` take either one message, or a `std::format` string and arguments.
 - `set_file_output` and `set_time_format` return `std::expected<void, logcoe::error_reason>`.
 - `add_sink` returns a `logcoe::sink_id`, pass it to `remove_sink` to remove the sink.\
@@ -134,6 +135,32 @@ Format checks, level filtering and error handling are described in [Architecture
 | `warning` | 2 | Warning conditions that should be noted |
 | `error` | 3 | Error conditions that affect functionality |
 | `none` | 4 | Disable all logging |
+
+## Console Colors
+
+The `[LEVEL]` field of a console line is colored: debug gray, info green, warning yellow, error red.\
+File and sink text get no color codes.
+
+`set_console_color()` sets the mode of one logger:
+
+```cpp
+logcoe::logger game{"game"};
+game.set_console_color(logcoe::color_mode::never);
+```
+
+- `automatic` (default) colors only `std::cout`, `std::cerr` and `std::clog` on a terminal.
+- `always` colors any console stream.
+- `never` turns colors off.
+
+In `automatic` mode:
+
+- A non-empty `NO_COLOR` or `TERM=dumb` turns colors off.
+- Web (Emscripten) builds and Git Bash (mintty) stay plain.
+- The check runs when the logger is made and when the stream or the mode is set.\
+  After `freopen`, `dup2` or a later `setenv`, call `set_console_output()` again.
+- A `std::cout.rdbuf()` redirect still counts as a terminal, so use `never` there.
+
+On Windows, logcoe enables virtual terminal mode on the console and leaves it enabled.
 
 ## Custom Sinks
 
