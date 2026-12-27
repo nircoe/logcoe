@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <ios>
 #include <iostream>
 #include <iterator>
 #include <mutex>
@@ -227,7 +228,41 @@ namespace
             return key;
         }
 
-        std::string get_default_filename(std::string tag, const std::set<std::filesystem::path> &used_keys)
+        bool is_usable_name(const std::string &filename)
+        {
+            if (filename.contains('\0')) return false;
+    #ifdef _WIN32
+            try
+            {
+                [[maybe_unused]] const std::filesystem::path path(filename);
+            }
+            catch (const std::exception &)
+            {
+                return false;
+            }
+    #endif
+            return true;
+        }
+
+        bool create_exclusively(const std::string &filename, std::ofstream &stream)
+        {
+    #ifdef __cpp_lib_ios_noreplace
+            stream.open(filename, std::ios::out | std::ios::noreplace);
+            return stream.is_open();
+    #else
+        #ifndef _MSC_VER
+            std::FILE *file = std::fopen(filename.c_str(), "wx");
+            if (!file) return false;
+            std::fclose(file);
+        #endif
+            stream.open(filename);
+            return true;
+    #endif
+        }
+
+        std::string create_default_file(std::string tag,
+                                        const std::set<std::filesystem::path> &used_keys,
+                                        std::ofstream &stream)
         {
             for (char &c : tag)
             {
@@ -240,10 +275,17 @@ namespace
             const std::string stem = "logcoe_" + tag + format_time("%Y-%m-%d_%H-%M-%S");
             std::string filename = stem + ".log";
             std::error_code ec;
-            for (int i = 2; used_keys.contains(make_file_key(filename)) || std::filesystem::exists(filename, ec); ++i)
+            // exists() follows links, so it misses a symlink with no target
+            auto is_taken = [&] { return std::filesystem::exists(std::filesystem::symlink_status(filename, ec)); };
+            for (int i = 2;; ++i)
+            {
+                if (!used_keys.contains(make_file_key(filename)) && !is_taken())
+                {
+                    // A name that is still free failed for another reason, the next one would fail too
+                    if (create_exclusively(filename, stream) || !is_taken()) return filename;
+                }
                 filename = std::format("{}_{}.log", stem, i);
-
-            return filename;
+            }
         }
 
         constexpr std::string_view get_log_level_as_string(log_level level)
@@ -497,24 +539,12 @@ namespace logcoe
             log(level, message);
     }
 
-    std::expected<void, error_reason> logger::open_file(const std::string &filename)
+    std::unexpected<error_reason> logger::report_open_failure(const std::string &filename)
     {
-        if (m_file_stream.is_open()) m_file_stream.close();
-
-        // A failure here shows up as a failed open
-        std::error_code ec;
-        std::filesystem::create_directories(std::filesystem::path(filename).parent_path(), ec);
-
-        m_file_stream.open(filename);
-        if (!m_file_stream.is_open())
-        {
-            const auto name = ::internal::escape(filename, ::internal::newline_mode::escape);
-            write_to_outputs(make_line(log_level::error, "logcoe", std::format("Failed to open log file: {}", name)),
-                             log_level::error);
-            return std::unexpected(error_reason::file_open_failure);
-        }
-
-        return {};
+        const auto name = ::internal::escape(filename, ::internal::newline_mode::escape);
+        write_to_outputs(make_line(log_level::error, "logcoe", std::format("Failed to open log file: {}", name)),
+                         log_level::error);
+        return std::unexpected(error_reason::file_open_failure);
     }
 
     void logger::close_file()
@@ -647,27 +677,52 @@ namespace logcoe
         if (g_is_in_sink) return std::unexpected(error_reason::called_from_sink);
         auto &g = ::get_globals();
         std::scoped_lock lock(g.m_mutex);
-        const std::string path = filename.empty() ? ::internal::get_default_filename(m_tag, g.m_log_files) : filename;
-        auto key = ::internal::make_file_key(path);
+        if (!::internal::is_usable_name(filename))
+        {
+            close_file();
+            return report_open_failure(filename);
+        }
 
-        if (key != m_file_key && g.m_log_files.contains(key))
+        std::ofstream stream;
+        const std::string path =
+            filename.empty() ? ::internal::create_default_file(m_tag, g.m_log_files, stream) : filename;
+        auto key = ::internal::make_file_key(path);
+        auto report_in_use = [&]
         {
             const auto name = ::internal::escape(path, ::internal::newline_mode::escape);
             write_to_outputs(make_line(log_level::error, "logcoe", std::format("Log file already in use: {}", name)),
                              log_level::error);
+        };
+
+        if (key != m_file_key && g.m_log_files.contains(key))
+        {
+            report_in_use();
             return std::unexpected(error_reason::file_in_use);
         }
 
         close_file();
-        const auto result = open_file(path);
-        if (result)
+        // A default name is already open. Opening it by name again could follow a symlink
+        if (!filename.empty())
         {
-            // The file exists now, so a symlink that had no target resolves to it
-            key = ::internal::make_file_key(path);
-            g.m_log_files.insert(key);
-            m_file_key = std::move(key);
+            // A failure here shows up as a failed open
+            std::error_code ec;
+            std::filesystem::create_directories(std::filesystem::path(filename).parent_path(), ec);
+            stream.open(filename);
         }
-        return result;
+        if (!stream.is_open()) return report_open_failure(path);
+        m_file_stream = std::move(stream);
+
+        // The file exists now, so a symlink that had no target resolves to it
+        key = ::internal::make_file_key(path);
+        if (g.m_log_files.contains(key))
+        {
+            m_file_stream.close();
+            report_in_use();
+            return std::unexpected(error_reason::file_open_failure);
+        }
+        g.m_log_files.insert(key);
+        m_file_key = std::move(key);
+        return {};
     }
 
     void logger::disable_console_output()

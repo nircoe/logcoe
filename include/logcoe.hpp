@@ -182,7 +182,7 @@ namespace logcoe
         void write_to_outputs(const log_line &line, log_level level);
         void report_write_failures();
         void log(log_level level, std::string_view message);
-        [[nodiscard]] std::expected<void, error_reason> open_file(const std::string &filename);
+        [[nodiscard]] std::unexpected<error_reason> report_open_failure(const std::string &filename);
         void close_file();
         void update_color();
 
@@ -204,6 +204,7 @@ namespace logcoe
         void set_console_color(color_mode mode);
         // Creates missing parent directories. Fails with file_in_use when another logger holds the file.
         // Misses hard links, and names that differ only in case on a case-insensitive file system.
+        // A name with a NUL fails with file_open_failure.
         // Inside a sink it changes nothing and returns called_from_sink
         [[nodiscard]] std::expected<void, error_reason> set_file_output(const std::string &filename);
         void disable_console_output();

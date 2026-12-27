@@ -2192,6 +2192,106 @@ TEST_F(LogcoeTests, ReleaseFile)
 }
 
 //==============================================================================
+//                        Hardened Log Files
+//==============================================================================
+
+TEST_F(LogcoeTests, DefaultFileNameSymlink)
+{
+    const time_guard time(0);
+
+    // Test 1: a symlink with no target is not followed
+    {
+        const auto target = unique_file();
+        logcoe::logger log("planted");
+        log.disable_console_output();
+        ASSERT_TRUE(log.set_file_output("").has_value());
+        const auto name = log.get_file_path().filename().string();
+        log.disable_file_output();
+        std::filesystem::remove(name);
+        std::error_code ec;
+        std::filesystem::create_symlink(target, name, ec);
+        if (ec) GTEST_SKIP() << "Can't create symlinks here: " << ec.message();
+        m_files.push_back(name);
+
+        ASSERT_TRUE(log.set_file_output("").has_value());
+        m_files.push_back(log.get_file_path().filename().string());
+
+        EXPECT_TRUE(m_files.back().ends_with("_2.log")) << m_files.back();
+        EXPECT_FALSE(std::filesystem::exists(target));
+    }
+}
+
+TEST_F(LogcoeTests, DefaultFileNameDeleted)
+{
+    const time_guard time(0);
+
+    // Test 1: a deleted log that is still held keeps its name
+    {
+        logcoe::logger first("deleted");
+        logcoe::logger second("deleted");
+        first.disable_console_output();
+        second.disable_console_output();
+        ASSERT_TRUE(first.set_file_output("").has_value());
+        m_files.push_back(first.get_file_path().filename().string());
+        std::error_code ec;
+        std::filesystem::remove(m_files.back(), ec);
+        if (ec) GTEST_SKIP() << "Can't delete an open file here: " << ec.message();
+
+        ASSERT_TRUE(second.set_file_output("").has_value());
+        m_files.push_back(second.get_file_path().filename().string());
+
+        EXPECT_TRUE(m_files.back().ends_with("_2.log")) << m_files.back();
+    }
+}
+
+TEST_F(LogcoeTests, FileNameWithNul)
+{
+    // Test 1: nothing is created, the current file is closed and the name is escaped
+    {
+        const auto current = unique_file();
+        const auto file = unique_file();
+        logcoe::logger log("lib");
+        log.set_console_output(m_test_stream);
+        ASSERT_TRUE(log.set_file_output(current).has_value());
+
+        const auto result = log.set_file_output(file + std::string("\0x", 2));
+
+        ASSERT_FALSE(result.has_value());
+        EXPECT_EQ(result.error(), logcoe::error_reason::file_open_failure);
+        EXPECT_FALSE(std::filesystem::exists(file));
+        EXPECT_TRUE(log.get_file_path().empty());
+        EXPECT_TRUE(m_test_stream.str().contains("Failed to open log file: " + file + "\\x00x"));
+    }
+}
+
+TEST_F(LogcoeTests, FileInUseAfterOpen)
+{
+    // Test 1: a link to the old name of a deleted log that is still held turns file output off
+    {
+        const auto file = unique_file();
+        const auto link = unique_file();
+        logcoe::logger owner("owner");
+        logcoe::logger log("lib");
+        owner.disable_console_output();
+        log.set_console_output(m_test_stream);
+        ASSERT_TRUE(owner.set_file_output(file).has_value());
+        std::error_code ec;
+        std::filesystem::remove(file, ec);
+        if (ec) GTEST_SKIP() << "Can't delete an open file here: " << ec.message();
+        std::filesystem::create_symlink(file, link, ec);
+        if (ec) GTEST_SKIP() << "Can't create symlinks here: " << ec.message();
+
+        const auto result = log.set_file_output(link);
+
+        ASSERT_FALSE(result.has_value());
+        EXPECT_EQ(result.error(), logcoe::error_reason::file_open_failure);
+        EXPECT_TRUE(log.get_file_path().empty());
+        EXPECT_TRUE(m_test_stream.str().contains("Log file already in use: " + link));
+        EXPECT_TRUE(is_in_use(log.set_file_output(file)));
+    }
+}
+
+//==============================================================================
 //                        Time Format Safety
 //==============================================================================
 
