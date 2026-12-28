@@ -117,8 +117,9 @@ jobs:
         name: Code Coverage
         runs-on: ubuntu-26.04
         if: github.event.pull_request.draft == false || github.event_name == 'push'
-        outputs:
-            has_comment: ${{ steps.comment.outcome == 'success' }}
+        permissions:
+            contents: read
+            pull-requests: write
         steps:
         - name: Checkout repository
           uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -185,11 +186,13 @@ jobs:
             } > comment.md
           shell: bash
 
-        - name: Upload comment body
-          id: comment
-          uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # Fork PRs get a read-only token, so they can't comment. Dependabot PRs
+        # get one too, so both are skipped.
+        - name: Post PR comment
+          if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+          uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
           with:
-            name: coverage-comment
+            header: coverage
             path: comment.md
 
         # Fails last so the summary, report and comment are published first
@@ -197,30 +200,6 @@ jobs:
           if: steps.gcovr.outputs.status != '0'
           run: exit 1
           shell: bash
-
-    # The only job with a write token, so it checks out and runs nothing from the repo.
-    # Fork and Dependabot PRs get a read-only token and can't comment
-    coverage-comment:
-        name: Coverage comment
-        needs: coverage
-        runs-on: ubuntu-26.04
-        # !cancelled() posts the comment when the coverage floor fails too
-        if: >-
-            !cancelled() && needs.coverage.outputs.has_comment == 'true' && github.event_name == 'pull_request' &&
-            github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
-        permissions:
-            pull-requests: write
-        steps:
-        - name: Download comment body
-          uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-          with:
-            name: coverage-comment
-
-        - name: Post PR comment
-          uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
-          with:
-            header: coverage
-            path: comment.md
 
     sanitizers:
         name: Sanitizers
