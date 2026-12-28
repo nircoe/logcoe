@@ -48,6 +48,11 @@ TEST_F(LogcoeStripTests, Logger)
         log.info("Info message");
         log.warning("Warning message");
         log.error("Error message");
+        int width = -1;
+        log.debug("{:{}}", 1, width);
+        log.info("{:{}}", 1, width);
+        log.warning("{:{}}", 1, width);
+        log.error("{:{}}", 1, width);
         log.debug("{}", counted_value{});
         log.info("{}", counted_value{});
         log.warning("{}", counted_value{});

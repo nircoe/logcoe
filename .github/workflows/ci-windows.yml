@@ -7,6 +7,9 @@ on:
         types: [opened, synchronize, reopened, ready_for_review]
         branches: [main]
 
+permissions:
+    contents: read
+
 jobs:
     build-and-test:
         name: ${{ matrix.name }}
@@ -34,11 +37,13 @@ jobs:
 
         steps:
         - name: Checkout repository
-          uses: actions/checkout@v7
+          uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          with:
+            persist-credentials: false
 
         - name: Setup ccache
           if: matrix.compiler == 'gcc'
-          uses: hendrikmuhs/ccache-action@v1.2
+          uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
           with:
             key: ccache-${{ runner.os }}-${{ matrix.name }}-${{
               hashFiles('cmake/testcoe.cmake', 'tests/CMakeLists.txt') }}
@@ -46,11 +51,13 @@ jobs:
 
         - name: Setup MSVC dev environment
           if: matrix.compiler == 'msvc'
-          uses: ilammy/msvc-dev-cmd@v1.13.0
+          uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
 
         - name: Setup sccache
           if: matrix.compiler == 'msvc'
-          uses: mozilla-actions/sccache-action@v0.0.11
+          uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+          with:
+            version: v0.23.0
 
         - name: Set sccache env vars
           if: matrix.compiler == 'msvc'

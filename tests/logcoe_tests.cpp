@@ -2,12 +2,17 @@
 #include <gtest/gtest.h>
 #include <support/console_guard.hpp>
 #include <support/counted_value.hpp>
+#include <test_seams.hpp>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <ctime>
 #include <expected>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <ios>
 #include <iostream>
 #include <iterator>
 #include <memory>
@@ -23,6 +28,13 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#ifndef _WIN32
+    #include <sys/resource.h>
+    #include <csignal>
+#endif
+#if defined(__GLIBCXX__) && !defined(_WIN32)
+    #include <pthread.h>
+#endif
 
 using namespace test_utils;
 
@@ -83,7 +95,133 @@ namespace
         logs_on_destroy(const logs_on_destroy &) = delete;
         logs_on_destroy &operator=(const logs_on_destroy &) = delete;
     };
+    // Fails every write while m_is_failing is set
+    class failing_buf : public std::stringbuf
+    {
+    public:
+        bool m_is_failing = false;
+
+    protected:
+        std::streamsize xsputn(const char *text, std::streamsize count) override
+        {
+            return m_is_failing ? 0 : std::stringbuf::xsputn(text, count);
+        }
+        int_type overflow(int_type ch) override
+        {
+            return m_is_failing ? traits_type::eof() : std::stringbuf::overflow(ch);
+        }
+    };
+
+    class unflushable_buf : public std::stringbuf
+    {
+    protected:
+        int sync() override { return -1; }
+    };
+
+#if defined(__GLIBCXX__) && !defined(_WIN32)
+    void cancel_this_thread()
+    {
+        pthread_cancel(pthread_self());
+        pthread_testcancel();
+    }
+
+    // Cancels the thread that writes or flushes
+    class cancelling_buf : public std::stringbuf
+    {
+    protected:
+        std::streamsize xsputn(const char *, std::streamsize count) override
+        {
+            cancel_this_thread();
+            return count;
+        }
+        int sync() override
+        {
+            cancel_this_thread();
+            return 0;
+        }
+    };
+
+    struct cancelling
+    {
+    };
+#endif
+
+    // Fails only the writes that hold m_text
+    class rejecting_buf : public std::stringbuf
+    {
+    public:
+        std::string m_text;
+
+    protected:
+        std::streamsize xsputn(const char *text, std::streamsize count) override
+        {
+            if (std::string_view(text, static_cast<std::size_t>(count)).contains(m_text)) return 0;
+            return std::stringbuf::xsputn(text, count);
+        }
+    };
+
+    struct unformattable
+    {
+    };
+
+    class time_guard
+    {
+    public:
+        explicit time_guard(std::time_t time) { logcoe::internal::force_time(time); }
+        ~time_guard() { logcoe::internal::force_time(std::nullopt); }
+        time_guard(const time_guard &) = delete;
+        time_guard &operator=(const time_guard &) = delete;
+    };
+
+#ifndef _WIN32
+    // Makes every write past the limit fail. Only the soft limit changes, so it can be raised back
+    class file_size_guard
+    {
+        rlimit m_old_limit{};
+        void (*m_old_handler)(int) = std::signal(SIGXFSZ, SIG_IGN);
+
+    public:
+        explicit file_size_guard(rlim_t limit)
+        {
+            getrlimit(RLIMIT_FSIZE, &m_old_limit);
+            const rlimit new_limit{limit, m_old_limit.rlim_max};
+            setrlimit(RLIMIT_FSIZE, &new_limit);
+        }
+        ~file_size_guard()
+        {
+            setrlimit(RLIMIT_FSIZE, &m_old_limit);
+            std::signal(SIGXFSZ, m_old_handler);
+        }
+        file_size_guard(const file_size_guard &) = delete;
+        file_size_guard &operator=(const file_size_guard &) = delete;
+    };
+#endif
+
+    std::size_t count_of(std::string_view text, std::string_view part)
+    {
+        std::size_t count = 0;
+        for (auto at = text.find(part); at != std::string_view::npos; at = text.find(part, at + part.size()))
+            ++count;
+        return count;
+    }
 } // namespace
+
+// Throws something that is not a std::exception
+template <> struct std::formatter<unformattable> : std::formatter<std::string_view>
+{
+    auto format(unformattable, std::format_context &) const -> std::format_context::iterator { throw 7; }
+};
+
+#if defined(__GLIBCXX__) && !defined(_WIN32)
+template <> struct std::formatter<cancelling> : std::formatter<std::string_view>
+{
+    auto format(cancelling, std::format_context &context) const -> std::format_context::iterator
+    {
+        cancel_this_thread();
+        return context.out();
+    }
+};
+#endif
 
 //==============================================================================
 //                    LogcoeTests - Functional behavior
@@ -2098,5 +2236,587 @@ TEST_F(LogcoeTests, ReleaseFile)
         EXPECT_EQ(result.error(), logcoe::error_reason::file_open_failure);
         EXPECT_TRUE(other.set_file_output(file).has_value());
         EXPECT_TRUE(is_in_use(log.set_file_output(file)));
+    }
+}
+
+//==============================================================================
+//                        Hardened Log Files
+//==============================================================================
+
+TEST_F(LogcoeTests, DefaultFileNameSymlink)
+{
+    const time_guard time(0);
+
+    // Test 1: a symlink with no target is not followed
+    {
+        const auto target = unique_file();
+        logcoe::logger log("planted");
+        log.disable_console_output();
+        ASSERT_TRUE(log.set_file_output("").has_value());
+        const auto name = log.get_file_path().filename().string();
+        log.disable_file_output();
+        std::filesystem::remove(name);
+        std::error_code ec;
+        std::filesystem::create_symlink(target, name, ec);
+        if (ec) GTEST_SKIP() << "Can't create symlinks here: " << ec.message();
+        m_files.push_back(name);
+
+        ASSERT_TRUE(log.set_file_output("").has_value());
+        m_files.push_back(log.get_file_path().filename().string());
+
+        EXPECT_TRUE(m_files.back().ends_with("_2.log")) << m_files.back();
+        EXPECT_FALSE(std::filesystem::exists(target));
+    }
+}
+
+TEST_F(LogcoeTests, DefaultFileNameDeleted)
+{
+    const time_guard time(0);
+
+    // Test 1: a deleted log that is still held keeps its name
+    {
+        logcoe::logger first("deleted");
+        logcoe::logger second("deleted");
+        first.disable_console_output();
+        second.disable_console_output();
+        ASSERT_TRUE(first.set_file_output("").has_value());
+        m_files.push_back(first.get_file_path().filename().string());
+        std::error_code ec;
+        std::filesystem::remove(m_files.back(), ec);
+        if (ec) GTEST_SKIP() << "Can't delete an open file here: " << ec.message();
+
+        ASSERT_TRUE(second.set_file_output("").has_value());
+        m_files.push_back(second.get_file_path().filename().string());
+
+        EXPECT_TRUE(m_files.back().ends_with("_2.log")) << m_files.back();
+    }
+}
+
+TEST_F(LogcoeTests, FileNameWithNul)
+{
+    // Test 1: nothing is created, the current file is closed and the name is escaped
+    {
+        const auto current = unique_file();
+        const auto file = unique_file();
+        logcoe::logger log("lib");
+        log.set_console_output(m_test_stream);
+        ASSERT_TRUE(log.set_file_output(current).has_value());
+
+        const auto result = log.set_file_output(file + std::string("\0x", 2));
+
+        ASSERT_FALSE(result.has_value());
+        EXPECT_EQ(result.error(), logcoe::error_reason::file_open_failure);
+        EXPECT_FALSE(std::filesystem::exists(file));
+        EXPECT_TRUE(log.get_file_path().empty());
+        EXPECT_TRUE(m_test_stream.str().contains("Failed to open log file: " + file + "\\x00x"));
+    }
+}
+
+TEST_F(LogcoeTests, FileInUseAfterOpen)
+{
+    // Test 1: a link to the old name of a deleted log that is still held turns file output off
+    {
+        const auto file = unique_file();
+        const auto link = unique_file();
+        logcoe::logger owner("owner");
+        logcoe::logger log("lib");
+        owner.disable_console_output();
+        log.set_console_output(m_test_stream);
+        ASSERT_TRUE(owner.set_file_output(file).has_value());
+        std::error_code ec;
+        std::filesystem::remove(file, ec);
+        if (ec) GTEST_SKIP() << "Can't delete an open file here: " << ec.message();
+        std::filesystem::create_symlink(file, link, ec);
+        if (ec) GTEST_SKIP() << "Can't create symlinks here: " << ec.message();
+
+        const auto result = log.set_file_output(link);
+
+        ASSERT_FALSE(result.has_value());
+        EXPECT_EQ(result.error(), logcoe::error_reason::file_open_failure);
+        EXPECT_TRUE(log.get_file_path().empty());
+        EXPECT_TRUE(m_test_stream.str().contains("Log file already in use: " + link));
+        EXPECT_TRUE(is_in_use(log.set_file_output(file)));
+    }
+}
+
+//==============================================================================
+//                        Time Format Safety
+//==============================================================================
+
+TEST_F(LogcoeTests, TimeFormatSafety)
+{
+    logcoe::logger log("lib");
+    log.set_console_output(m_test_stream);
+
+    // Test 1: anything but a standard specifier, a color code or a tab is rejected
+    {
+        for (const std::string format : {"%Q", "%", "abc %", "%E", "%O", "%Ea", "%Oc", "%-d", "%s", "%n", "a\nb",
+                                         "\x1b[2J", "\x1b", "\x7f", "\xc2\x9b"})
+        {
+            const auto result = log.set_time_format(format);
+            ASSERT_FALSE(result.has_value()) << format;
+            EXPECT_EQ(result.error(), logcoe::error_reason::invalid_time_format);
+        }
+    }
+
+    // Test 2: every allowed specifier, a color code and a tab are accepted
+    {
+        for (const char specifier : std::string_view("aAbBcCdDeFgGhHIjmMprRStTuUVwWxXyYzZ%"))
+            EXPECT_TRUE(log.set_time_format(std::string("x%") + specifier).has_value()) << specifier;
+        for (const char specifier : std::string_view("cCxXyY"))
+            EXPECT_TRUE(log.set_time_format(std::string("%E") + specifier).has_value()) << specifier;
+        for (const char specifier : std::string_view("deHImMSuUVwWy"))
+            EXPECT_TRUE(log.set_time_format(std::string("%O") + specifier).has_value()) << specifier;
+        EXPECT_TRUE(log.set_time_format("\x1b[1;38:5:2m%H\x1b[m\t").has_value());
+    }
+
+    // Test 3: a result that stops fitting later falls back to the default format
+    {
+        constexpr std::time_t SUNDAY_NOON = 1767528000;
+        constexpr std::time_t WEDNESDAY_NOON = SUNDAY_NOON + 3 * 24 * 60 * 60;
+        std::string format;
+        for (int i = 0; i < 40; ++i)
+            format += "%A";
+        {
+            const time_guard time(SUNDAY_NOON);
+            ASSERT_TRUE(log.set_time_format(format).has_value());
+        }
+        const time_guard time(WEDNESDAY_NOON);
+        m_test_stream.str("");
+
+        log.info("x");
+
+        EXPECT_TRUE(std::regex_match(m_test_stream.str(),
+                                     std::regex("\\[0[78]/01/2026__\\d{2}:\\d{2}:00\\] \\[INFO\\] \\[lib\\]: x\n")));
+    }
+}
+
+//==============================================================================
+//                        Control Characters
+//==============================================================================
+
+TEST_F(LogcoeTests, ControlCharacters)
+{
+    std::vector<std::string> lines;
+    logcoe::logger log("lib");
+    log.set_console_output(m_test_stream);
+    ASSERT_TRUE(log.set_time_format("TIME").has_value());
+    log.add_sink(record_to(lines));
+
+    auto expect_message = [&](std::string_view message, const std::string &expected)
+    {
+        m_test_stream.str("");
+        lines.clear();
+
+        log.info(message);
+
+        const std::string line = "[TIME] [INFO] [lib]: " + expected;
+        EXPECT_EQ(m_test_stream.str(), line + '\n');
+        EXPECT_EQ(lines, std::vector<std::string>{line});
+    };
+
+    // Test 1: a new line can't pass as a new record
+    {
+        expect_message("a\n[TIME] [ERROR] forged", "a\n    [TIME] [ERROR] forged");
+        expect_message("a\r\nb\n\nc", "a\n    b\n    \n    c");
+        expect_message("a\rb", "a\\rb");
+    }
+
+    // Test 2: one trailing new line is dropped
+    {
+        expect_message("a\n", "a");
+        expect_message("a\r\n", "a");
+        expect_message("a\n\n", "a\n    ");
+    }
+
+    // Test 3: control characters and escape codes that are not colors show as text
+    {
+        expect_message(std::string_view("a\0b", 3), "a\\x00b");
+        expect_message("\x01\x7f", "\\x01\\x7f");
+        expect_message("\x1b[2J", "\\x1b[2J");
+        expect_message("\x1b]0;title\x07", "\\x1b]0;title\\x07");
+        expect_message("\x1b]52;c;eA==\x07", "\\x1b]52;c;eA==\\x07");
+        expect_message("\x1b[31", "\\x1b[31");
+        expect_message("\xc2\x9b"
+                       "2J",
+                       "\\x9b2J");
+    }
+
+    // Test 4: tabs, backslashes and other UTF-8 text are unchanged
+    {
+        expect_message("a\tb \\n \xc2\xa0 \xc3\xa9 \xf0\x9f\x99\x82 \xc2",
+                       "a\tb \\n \xc2\xa0 \xc3\xa9 \xf0\x9f\x99\x82 \xc2");
+    }
+
+    // Test 5: a color code passes and the line ends with a reset
+    {
+        expect_message("\x1b[1;31mred", "\x1b[1;31mred\x1b[0m");
+    }
+
+    // Test 6: a sink's exception text is indented and escaped
+    {
+        logcoe::logger thrower("lib");
+        thrower.set_console_output(m_test_stream);
+        ASSERT_TRUE(thrower.set_time_format("TIME").has_value());
+        thrower.add_sink([](logcoe::log_level, std::string_view) { throw std::runtime_error("a\n\x07"); });
+        m_test_stream.str("");
+
+        thrower.info("x");
+
+        EXPECT_TRUE(m_test_stream.str().contains("Sink threw an exception: a\n    \\x07\n"));
+    }
+}
+
+TEST_F(LogcoeTests, ControlCharactersInNames)
+{
+    // Test 1: a tag stays on one line
+    {
+        logcoe::logger log("a\nb\x1b");
+        log.set_console_output(m_test_stream);
+        ASSERT_TRUE(log.set_time_format("TIME").has_value());
+
+        log.info("x");
+
+        EXPECT_EQ(m_test_stream.str(), "[TIME] [INFO] [a\\nb\\x1b]: x\n");
+    }
+
+    // Test 2: file names and a rejected time format stay on one line in logcoe's errors
+    {
+        const auto parent = unique_file();
+        std::ofstream(parent) << '\n';
+        logcoe::logger log("lib");
+        log.set_console_output(m_test_stream);
+        ASSERT_TRUE(log.set_time_format("TIME").has_value());
+        m_test_stream.str("");
+
+        EXPECT_FALSE(log.set_file_output(parent + "/a\nb.log").has_value());
+        EXPECT_FALSE(log.set_time_format("a\nb").has_value());
+
+        EXPECT_TRUE(m_test_stream.str().contains("a\\nb.log\n"));
+        EXPECT_TRUE(m_test_stream.str().contains("\"a\\nb\". Keeping"));
+        EXPECT_EQ(count_of(m_test_stream.str(), "\n"), 2u);
+    }
+
+    // Test 3: the reset is in console, file and sink text with a color code, and not without one
+    {
+        const auto file = unique_file();
+        std::vector<std::string> lines;
+        logcoe::logger log("lib");
+        log.set_console_output(m_test_stream);
+        log.set_console_color(logcoe::color_mode::always);
+        ASSERT_TRUE(log.set_time_format("TIME").has_value());
+        ASSERT_TRUE(log.set_file_output(file).has_value());
+        log.add_sink(record_to(lines));
+        m_test_stream.str("");
+
+        log.info("\x1b[35mx");
+        log.info("y");
+
+        EXPECT_EQ(m_test_stream.str(), "[TIME] \x1b[32m[INFO]\x1b[0m [lib]: \x1b[35mx\x1b[0m\n"
+                                       "[TIME] \x1b[32m[INFO]\x1b[0m [lib]: y\n");
+        EXPECT_EQ(read_file(file), "[TIME] [INFO] [lib]: \x1b[35mx\x1b[0m\n[TIME] [INFO] [lib]: y\n");
+        EXPECT_EQ(lines, (std::vector<std::string>{"[TIME] [INFO] [lib]: \x1b[35mx\x1b[0m", "[TIME] [INFO] [lib]: y"}));
+    }
+}
+
+//==============================================================================
+//                        No Throw
+//==============================================================================
+
+TEST_F(LogcoeTests, LoggingDoesNotThrow)
+{
+    std::vector<std::string> lines;
+    logcoe::logger log("lib");
+    log.set_console_output(m_test_stream);
+    ASSERT_TRUE(log.set_time_format("TIME").has_value());
+    log.add_sink(record_to(lines));
+
+    // Test 1: a format that fails at runtime is logged as an error
+    {
+        int width = -1;
+
+        EXPECT_NO_THROW(log.debug("{:{}}", 1, width));
+        EXPECT_NO_THROW(log.info("{:{}}", 1, width));
+        EXPECT_NO_THROW(log.warning("{:{}}", 1, width));
+        EXPECT_NO_THROW(log.error("{:{}}", 1, width));
+
+        ASSERT_EQ(lines.size(), 4u);
+        EXPECT_TRUE(lines[0].starts_with("[TIME] [ERROR] [logcoe]: Failed to format message: "));
+    }
+
+    // Test 2: the same for a formatter that throws something else
+    {
+        lines.clear();
+
+        EXPECT_NO_THROW(log.info("{}", unformattable{}));
+
+        EXPECT_EQ(lines,
+                  std::vector<std::string>{"[TIME] [ERROR] [logcoe]: Failed to format message: unknown exception"});
+    }
+
+    // Test 3: a console stream that throws doesn't stop the file and the sinks
+    {
+        const auto file = unique_file();
+        failing_buf buf;
+        std::ostream stream(&buf);
+        stream.exceptions(std::ios::badbit | std::ios::failbit);
+        log.set_console_output(stream);
+        ASSERT_TRUE(log.set_file_output(file).has_value());
+        buf.m_is_failing = true;
+        lines.clear();
+
+        EXPECT_NO_THROW(log.info("x"));
+        EXPECT_NO_THROW(log.set_console_output(m_test_stream));
+
+        EXPECT_TRUE(read_file(file).contains("[INFO] [lib]: x\n"));
+        ASSERT_FALSE(lines.empty());
+        EXPECT_EQ(lines[0], "[TIME] [INFO] [lib]: x");
+    }
+
+    // Test 4: a throwing flush is caught when the console is replaced or turned off
+    {
+        class throwing_sync_buf : public std::stringbuf
+        {
+        protected:
+            int sync() override { throw std::runtime_error("sync"); }
+        };
+        throwing_sync_buf buf;
+        std::ostream stream(&buf);
+        stream.exceptions(std::ios::badbit);
+        log.set_console_output(stream);
+
+        EXPECT_NO_THROW(log.set_console_output(stream));
+        EXPECT_NO_THROW(log.disable_console_output());
+    }
+}
+
+//==============================================================================
+//                        Failed Writes
+//==============================================================================
+
+TEST_F(LogcoeTests, FailedConsoleWrites)
+{
+    failing_buf buf;
+    std::ostream stream(&buf);
+    std::vector<std::string> lines;
+    logcoe::logger log("lib");
+    log.set_console_output(stream);
+    ASSERT_TRUE(log.set_time_format("TIME").has_value());
+    log.add_sink(record_to(lines));
+    const std::string report = "[TIME] [ERROR] [logcoe]: Failed to write to the console";
+
+    // Test 1: an outage is reported once to the other outputs, and the console recovers
+    {
+        buf.m_is_failing = true;
+        log.info("a");
+        log.info("b");
+        buf.m_is_failing = false;
+        log.info("c");
+
+        EXPECT_EQ(lines, (std::vector<std::string>{"[TIME] [INFO] [lib]: a", report, "[TIME] [INFO] [lib]: b",
+                                                   "[TIME] [INFO] [lib]: c"}));
+        EXPECT_EQ(buf.str(), "[TIME] [INFO] [lib]: c\n");
+    }
+
+    // Test 2: a second outage is reported again
+    {
+        lines.clear();
+        buf.m_is_failing = true;
+
+        log.info("d");
+
+        EXPECT_EQ(lines, (std::vector<std::string>{"[TIME] [INFO] [lib]: d", report}));
+    }
+
+    // Test 3: a stream the app muted stays muted, with no report
+    {
+        std::stringstream muted;
+        muted.setstate(std::ios::badbit);
+        std::ostream empty(nullptr);
+        lines.clear();
+
+        log.set_console_output(muted);
+        log.info("e");
+        log.set_console_output(empty);
+        log.info("f");
+
+        EXPECT_TRUE(muted.bad());
+        EXPECT_TRUE(muted.str().empty());
+        EXPECT_EQ(lines, (std::vector<std::string>{"[TIME] [INFO] [lib]: e", "[TIME] [INFO] [lib]: f"}));
+    }
+}
+
+TEST_F(LogcoeTests, FailedConsoleFlush)
+{
+    unflushable_buf buf;
+    logcoe::logger log("lib");
+
+    // Test 1: the app still sees that its stream failed
+    {
+        std::ostream stream(&buf);
+        log.set_console_output(stream);
+
+        log.disable_console_output();
+
+        EXPECT_TRUE(stream.bad());
+    }
+
+    // Test 2: a stream with exceptions on doesn't throw out of the logger
+    {
+        std::ostream stream(&buf);
+        stream.exceptions(std::ios::badbit);
+        log.set_console_output(stream);
+
+        EXPECT_NO_THROW(log.disable_console_output());
+        EXPECT_TRUE(stream.bad());
+    }
+}
+
+#if defined(__GLIBCXX__) && !defined(_WIN32)
+TEST_F(LogcoeTests, CancelledThread)
+{
+    cancelling_buf buf;
+    std::ostream stream(&buf);
+    logcoe::logger log("lib");
+    bool has_returned = false;
+
+    // Test 1: a thread cancelled inside a write unwinds out of the log call
+    {
+        log.set_console_output(stream);
+
+        std::thread([&]
+        {
+            log.info("x");
+            has_returned = true;
+        }).join();
+
+        EXPECT_FALSE(has_returned);
+    }
+
+    // Test 2: the same inside a flush
+    {
+        stream.clear();
+
+        std::thread([&]
+        {
+            log.disable_console_output();
+            has_returned = true;
+        }).join();
+
+        EXPECT_FALSE(has_returned);
+    }
+
+    // Test 3: the same inside a formatter
+    {
+        std::stringstream enabled;
+        log.set_console_output(enabled);
+
+        std::thread([&]
+        {
+            log.info("{}", cancelling{});
+            has_returned = true;
+        }).join();
+
+        EXPECT_FALSE(has_returned);
+        log.disable_console_output();
+    }
+
+    // Test 4: the same inside a sink
+    {
+        const auto sink = log.add_sink([](logcoe::log_level, std::string_view) { cancel_this_thread(); });
+
+        std::thread([&]
+        {
+            log.info("x");
+            has_returned = true;
+        }).join();
+
+        EXPECT_FALSE(has_returned);
+        log.remove_sink(sink);
+    }
+}
+#endif
+
+#ifndef _WIN32
+TEST_F(LogcoeTests, FailedFileWrites)
+{
+    const auto file = unique_file();
+    std::vector<std::string> lines;
+    logcoe::logger log("lib");
+    log.set_console_output(m_test_stream);
+    ASSERT_TRUE(log.set_time_format("TIME").has_value());
+    ASSERT_TRUE(log.set_file_output(file).has_value());
+    log.add_sink(record_to(lines));
+    const std::string report = "[TIME] [ERROR] [logcoe]: Failed to write to the log file";
+
+    // Test 1: an outage is reported once to the other outputs, and the file recovers
+    {
+        {
+            const file_size_guard limit(0);
+            log.info("a");
+            log.info("b");
+        }
+        log.info("c");
+
+        EXPECT_EQ(count_of(m_test_stream.str(), report), 1u);
+        EXPECT_EQ(std::ranges::count(lines, report), 1);
+        EXPECT_TRUE(read_file(file).contains("[INFO] [lib]: c\n"));
+    }
+
+    // Test 2: a second outage is reported again
+    {
+        {
+            const file_size_guard limit(0);
+            log.info("d");
+        }
+
+        EXPECT_EQ(count_of(m_test_stream.str(), report), 2u);
+    }
+
+    // Test 3: an output that fails while it gets a report is reported on the next line
+    {
+        const std::string console_report = "[TIME] [ERROR] [logcoe]: Failed to write to the console";
+        rejecting_buf buf;
+        buf.m_text = report;
+        std::ostream stream(&buf);
+        log.set_console_output(stream);
+        log.info("recovered");
+        {
+            const file_size_guard limit(0);
+            log.info("e");
+        }
+
+        log.info("f");
+
+        EXPECT_EQ(count_of(read_file(file), console_report), 1u);
+        EXPECT_EQ(std::ranges::count(lines, console_report), 1);
+    }
+}
+#endif
+
+TEST_F(LogcoeTests, FailedWriteDuringSinkException)
+{
+    rejecting_buf buf;
+    buf.m_text = "Sink threw an exception";
+    std::ostream stream(&buf);
+    logcoe::logger log("lib");
+    log.set_console_output(stream);
+    ASSERT_TRUE(log.set_time_format("TIME").has_value());
+
+    // Test 1: the report runs after the sinks, so a later sink still can't log
+    {
+        std::vector<std::string> lines;
+        log.add_sink([](logcoe::log_level, std::string_view) { throw std::runtime_error("boom"); });
+        log.add_sink([&](logcoe::log_level, std::string_view text)
+        {
+            lines.emplace_back(text);
+            log.info("from the sink");
+        });
+
+        log.info("x");
+
+        const std::string report = "[TIME] [ERROR] [logcoe]: Failed to write to the console";
+        EXPECT_EQ(lines, (std::vector<std::string>{"[TIME] [INFO] [lib]: x", report}));
+        EXPECT_FALSE(buf.str().contains("from the sink"));
     }
 }

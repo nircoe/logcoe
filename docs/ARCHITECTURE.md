@@ -37,8 +37,10 @@ Format calls are header templates, see [Format-style Calls](#format-style-calls)
 ### Implementation (`src/logcoe.cpp`)
 
 Each logger holds its state as private members of `logger`: tag, console stream, file stream, reserved path,
-sinks, a level for each kind of output, the time format, the color mode, a cached color flag and a moved-from flag.\
-Private members do the writing and the file handling, and expect the mutex to be held.\
+sinks, a level for each kind of output, the time format, the color mode, a cached color flag, a moved-from flag and
+the write state of the console and the file.\
+Private members do the writing and the file handling.\
+They expect the mutex to be held, except `log_format`, which locks it.\
 Helpers that need no logger are free functions in an anonymous namespace.
 
 Three things are shared by all loggers: a mutex, the set of log file paths in use and the next sink id.\
@@ -69,6 +71,7 @@ Each thread also has a flag that is set while it runs sinks, see [Sinks](#sinks)
 Otherwise they lock the mutex for the whole call.\
 They build the line with its timestamp, level and tag, write it to the console and to the file,
 then call the sinks in the order they were added.\
+Last, they report [failed writes](#failed-writes).\
 Each output gets the line only if it is enabled and the level passes.\
 The console and the file are flushed after the write.
 
@@ -82,17 +85,25 @@ Inside a sink? yes: return called_from_sink, nothing changes
     ↓
 Acquire mutex lock
     ↓
-Build a default name if filename is empty
+Name has a NUL or can't be converted? yes: close the current file, return file_open_failure
+    ↓
+Filename empty? yes: create a default file
     ↓
 Resolve the path to its canonical form
     ↓
 Another logger holds it? yes: return file_in_use, nothing changes
     ↓
-Close the current file
+Close the current file and release its path
     ↓
-Create missing parent directories and open the new file
+Filename not empty? yes: create missing parent directories and open the file
     ↓
-Release the old path, reserve the new one
+Open failed? yes: return file_open_failure
+    ↓
+Resolve the path again
+    ↓
+Another logger holds it? yes: close the file, return file_open_failure
+    ↓
+Reserve the new path
     ↓
 Release mutex lock
 ```
@@ -147,10 +158,10 @@ In `automatic` mode a line is colored only when all of these hold:
 - The build is not Emscripten
 - `stdout` or `stderr` is a terminal (`isatty`), or on Windows a console that accepts virtual terminal mode
 
-The color codes are added around the `[LEVEL]` field only at the console write, so the file and the sinks get the
-plain line.\
+The level color is added around the `[LEVEL]` field only at the console write, so the file and the sinks don't get
+it.\
 The line is written in one go, so other output can't land inside the color.\
-Escape codes in the message are left as they are.
+Color codes from the message or the time format stay in every output, see [Control Characters](#control-characters).
 
 ## Log File Paths
 
@@ -168,9 +179,20 @@ Setting a logger's own path again is allowed and truncates the file.
 It is empty when file output is off.
 
 An empty filename gives `logcoe_<tag>_<time>.log`, for example `logcoe_net_2026-10-09_14-30-00.log`.\
-If that name is in use or the file already exists, `_2`, `_3` and so on is added before `.log`.\
+If that name is in use or already exists, also as a symlink with no target, `_2`, `_3` and so on is added before
+`.log`.\
 Characters in the tag other than letters, digits, `-` and `_` become `_`, and an empty tag is left out.\
 The time in the name does not depend on `set_time_format`.
+
+A default file is created exclusively, and the stream that created it is the one that is used:
+
+- With `std::ios::noreplace`, the stream is opened with it.
+- Without it (libc++ before 18), `fopen` with `"wx"` creates the file, which is then closed and opened again.\
+  In a shared directory without the sticky bit, the file can be replaced in between.
+- On an MSVC without it, there is only the check that the name is free.
+
+A path you pass is truncated, and symlinks are followed.\
+Log files get the process's default mode, and child processes inherit the open file.
 
 ## Thread Safety Implementation
 
@@ -179,6 +201,8 @@ The time in the name does not depend on `set_time_format`.
   Inside a sink the thread already holds it, so getters don't lock and the other members return early.\
   A format call that is not filtered locks twice, see [Format-style Calls](#format-style-calls)
 - Moving or destroying a logger while another thread uses that logger is not safe
+- The console is written under the mutex.\
+  A console stream that blocks also blocks all loggers, and one that logs from inside its own write deadlocks
 
 ## Cross-Platform Considerations
 
@@ -191,7 +215,7 @@ Local time comes from `localtime_s` on Windows and `localtime_r` on Linux and ma
 - Under Emscripten `automatic` is always plain, `isatty` can be true while the output goes to the web console
 
 ### File System Operations
-- `set_file_output` creates missing parent directories and truncates an existing file
+- `set_file_output` creates missing parent directories for a path you pass and truncates an existing file
 
 ### Build System Integration
 - The `logcoe` target requires `cxx_std_23` as an `INTERFACE` compile feature, so consumers that link it get C++23
@@ -221,11 +245,17 @@ What each member returns is listed in the [README](../README.next.md#stripping-l
 ```
 logger.info(fmt, args...)  (header template)
     ↓
-!is_enabled(log_level::info)?  yes: return, std::format is skipped
+log_format(log_level::info, ...)
     ↓
-std::format(fmt, args...)
+!is_enabled(log_level::info)?  yes: return, formatting is skipped
     ↓
-info(message)  (see Logging Process)
+std::vformat, without the mutex
+    ↓
+Acquire mutex lock
+    ↓
+std::vformat threw?  yes: log the reason as a logcoe error
+    ↓ no
+Write the message  (see Logging Process)
 ```
 
 - The `debug`, `info`, `warning` and `error` overloads that take arguments are templates in `logcoe.hpp`
@@ -236,9 +266,10 @@ info(message)  (see Logging Process)
   Without that, `info("connected", "net")` would compile and drop `"net"`
 - A `checked_format` can also be built from a `std::format_string`, which is not checked again.\
   That lets a wrapper forward its own format string
-- `is_enabled` and the plain-string function each lock the mutex, one after the other, never nested
-- `std::format` runs in the caller's thread outside the mutex.\
-  A user `std::formatter` that throws propagates out of the call
+- `is_enabled` and the write each lock the mutex, one after the other, never nested
+- `std::vformat` runs in the caller's thread outside the mutex, so a user `std::formatter` may log
+- If it throws, the call does not.\
+  `Failed to format message: <reason>` is logged at `error` instead of the message
 - The levels or outputs can change between the two locks.\
   A message can then be formatted and still filtered in `write_to_outputs()`
 - A filtered call still evaluates its arguments, so use `is_enabled` to skip building expensive ones:
@@ -254,26 +285,62 @@ info(message)  (see Logging Process)
 [timestamp] [LEVEL] [tag]: <message>
 ```
 
-- Timestamp: `strftime` format, set per logger, `%d/%m/%Y__%H:%M:%S` by default
+- Timestamp: `strftime` format, set per logger, `%d/%m/%Y__%H:%M:%S` by default.\
+  If its result doesn't fit in 255 bytes or is empty, the line uses the default format
 - Level: string form of `log_level`
 - Tag: the string given to the logger's constructor, left out with its brackets when empty
-- Message: the text passed by the caller
+- Message: the text passed by the caller, with [control characters](#control-characters) escaped
+
+### Control Characters
+
+`make_line` builds every line, so the console, the file and the sinks get the same text:
+
+- Control characters in the message and the tag are written as text, such as `\x07`, including the UTF-8 C1 codes.\
+  Tabs and color codes stay.
+- A new line in the message is followed by four spaces, and `\r\n` counts as one new line.\
+  A lone `\r` is written as `\r`.
+- One trailing newline of the message is dropped.
+- In the tag, and in file names and time formats that logcoe's errors quote, a new line is written as `\n`.
+- A line that contains a color code ends with a color reset.
+- A raw byte from `0x80` to `0x9f` that is not valid UTF-8 passes through.
+- The Unicode line separators `U+2028` and `U+2029` and the bidi controls pass through.
+- Every color code passes through, also conceal (`ESC[8m`), which can hide the text after it in a terminal.
+
+### Time Formats
+
+`set_time_format` accepts standard `strftime` specifiers (with `E` and `O` where they apply), color codes, tabs and
+text without control characters.\
+`%n` and platform extras such as `%-d` and `%s` are rejected.\
+A format with an empty result, or one over 255 bytes, is rejected too.
 
 ## Error Handling
 
-- `file_open_failure`: the file could not be opened.\
+- `file_open_failure`: the file could not be opened, its name has a NUL or can't be converted to a path (Windows),
+  or another logger holds the path that it resolves to after the open.\
   File output is disabled, the previous file is already closed, and the error is logged
 - `file_in_use`: another logger holds the file.\
   The logger keeps its current outputs and logs the error
-- `invalid_time_format`: the current format is kept and the error is logged.\
-  A format that formats to an empty string is invalid
+- `invalid_time_format`: the current format is kept and the error is logged, see [Time Formats](#time-formats)
 - `called_from_sink`: `set_file_output` or `set_time_format` was called inside a sink, nothing changes and
   nothing is logged
 - A sink that throws is caught and reported, and the other sinks still run.\
   The "Sink threw an exception" report goes to the console and file only
-- Write failures: ignored silently
 - logcoe's own errors are logged as `[timestamp] [ERROR] [logcoe]: <message>` to the outputs of the logger
-  that failed, sinks included (except the sink exception report)
+  that failed, sinks included (except the sink exception report and the output that failed to write)
+
+### Failed Writes
+
+- A failed console or file write, stream exceptions included, does not throw.\
+  The stream is cleared and the next line tries again
+- A thread cancelled with `pthread_cancel` inside a write, a flush or a formatter still unwinds out of the call
+- The failure is reported once per outage to the other outputs.\
+  A failure during that report is reported on the next line
+- Up to about 8 KB of old lines can appear later, and one may be cut off
+- A console stream that is already failed was left that way by the app.\
+  It gets nothing until the app clears it
+- A failed write clears the error state of the console stream, so your own check of `std::cout` no longer shows it.\
+  A failed flush, when the logger lets go of the stream, leaves the state as it is
+- Building a line needs memory, so a very large message can throw `std::bad_alloc` out of a log call
 
 ## Performance Characteristics
 
