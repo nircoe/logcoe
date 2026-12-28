@@ -302,7 +302,9 @@ Write the message  (see Logging Process)
 - One trailing newline of the message is dropped.
 - In the tag, and in file names and time formats that logcoe's errors quote, a new line is written as `\n`.
 - A line that contains a color code ends with a color reset.
-- A raw `0x9b` byte that is not valid UTF-8 passes through.
+- A raw byte from `0x80` to `0x9f` that is not valid UTF-8 passes through.
+- The Unicode line separators `U+2028` and `U+2029` and the bidi controls pass through.
+- Every color code passes through, also conceal (`ESC[8m`), which can hide the text after it in a terminal.
 
 ### Time Formats
 
@@ -330,11 +332,15 @@ A format with an empty result, or one over 255 bytes, is rejected too.
 
 - A failed console or file write, stream exceptions included, does not throw.\
   The stream is cleared and the next line tries again
+- A thread cancelled with `pthread_cancel` inside a write, a flush or a formatter still unwinds out of the call
 - The failure is reported once per outage to the other outputs.\
   A failure during that report is reported on the next line
 - Up to about 8 KB of old lines can appear later, and one may be cut off
 - A console stream that is already failed was left that way by the app.\
   It gets nothing until the app clears it
+- A failed write clears the error state of the console stream, so your own check of `std::cout` no longer shows it.\
+  A failed flush, when the logger lets go of the stream, leaves the state as it is
+- Building a line needs memory, so a very large message can throw `std::bad_alloc` out of a log call
 
 ## Performance Characteristics
 

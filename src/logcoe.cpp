@@ -199,13 +199,15 @@ namespace
         {
             try
             {
-                if (!line.empty()) stream << line << '\n';
+                stream << line << '\n';
                 stream.flush();
                 if (stream.good()) return true;
                 stream.clear();
             }
             catch (...)
             {
+                // Empty means pthread_cancel is unwinding, the process aborts when that isn't thrown again
+                if (!std::current_exception()) throw;
                 // The app can turn on stream exceptions
                 stream.clear();
             }
@@ -215,13 +217,24 @@ namespace
         // A stream that is already failed was left that way by the app
         void flush_console(std::ostream *stream)
         {
-            if (stream && stream->good()) write_and_flush(*stream, {});
+            if (!stream || !stream->good()) return;
+            try
+            {
+                stream->flush();
+            }
+            catch (...)
+            {
+                if (!std::current_exception()) throw;
+                // The app can turn on stream exceptions, the stream keeps its failed state
+            }
         }
 
         std::filesystem::path make_file_key(const std::string &filename)
         {
             std::error_code ec;
             const auto full_path = std::filesystem::absolute(filename, ec);
+            // libc++ returns an empty path here, and every file would get the same key
+            if (ec) return std::filesystem::path(filename).lexically_normal();
             auto key = std::filesystem::weakly_canonical(full_path, ec);
             if (ec) return full_path.lexically_normal();
 
@@ -478,6 +491,7 @@ namespace logcoe
             }
             catch (...)
             {
+                if (!std::current_exception()) throw;
                 report("unknown exception");
             }
         }
@@ -529,6 +543,7 @@ namespace logcoe
         }
         catch (...)
         {
+            if (!std::current_exception()) throw;
             message = "Failed to format message: unknown exception";
         }
 

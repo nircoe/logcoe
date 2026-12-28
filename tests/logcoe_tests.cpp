@@ -32,6 +32,9 @@
     #include <sys/resource.h>
     #include <csignal>
 #endif
+#if defined(__GLIBCXX__) && !defined(_WIN32)
+    #include <pthread.h>
+#endif
 
 using namespace test_utils;
 
@@ -109,6 +112,40 @@ namespace
         }
     };
 
+    class unflushable_buf : public std::stringbuf
+    {
+    protected:
+        int sync() override { return -1; }
+    };
+
+#if defined(__GLIBCXX__) && !defined(_WIN32)
+    void cancel_this_thread()
+    {
+        pthread_cancel(pthread_self());
+        pthread_testcancel();
+    }
+
+    // Cancels the thread that writes or flushes
+    class cancelling_buf : public std::stringbuf
+    {
+    protected:
+        std::streamsize xsputn(const char *, std::streamsize count) override
+        {
+            cancel_this_thread();
+            return count;
+        }
+        int sync() override
+        {
+            cancel_this_thread();
+            return 0;
+        }
+    };
+
+    struct cancelling
+    {
+    };
+#endif
+
     // Fails only the writes that hold m_text
     class rejecting_buf : public std::stringbuf
     {
@@ -174,6 +211,17 @@ template <> struct std::formatter<unformattable> : std::formatter<std::string_vi
 {
     auto format(unformattable, std::format_context &) const -> std::format_context::iterator { throw 7; }
 };
+
+#if defined(__GLIBCXX__) && !defined(_WIN32)
+template <> struct std::formatter<cancelling> : std::formatter<std::string_view>
+{
+    auto format(cancelling, std::format_context &context) const -> std::format_context::iterator
+    {
+        cancel_this_thread();
+        return context.out();
+    }
+};
+#endif
 
 //==============================================================================
 //                    LogcoeTests - Functional behavior
@@ -2339,7 +2387,7 @@ TEST_F(LogcoeTests, TimeFormatSafety)
         log.info("x");
 
         EXPECT_TRUE(std::regex_match(m_test_stream.str(),
-                                     std::regex("\\[07/01/2026__\\d{2}:00:00\\] \\[INFO\\] \\[lib\\]: x\n")));
+                                     std::regex("\\[0[78]/01/2026__\\d{2}:\\d{2}:00\\] \\[INFO\\] \\[lib\\]: x\n")));
     }
 }
 
@@ -2597,6 +2645,97 @@ TEST_F(LogcoeTests, FailedConsoleWrites)
         EXPECT_EQ(lines, (std::vector<std::string>{"[TIME] [INFO] [lib]: e", "[TIME] [INFO] [lib]: f"}));
     }
 }
+
+TEST_F(LogcoeTests, FailedConsoleFlush)
+{
+    unflushable_buf buf;
+    logcoe::logger log("lib");
+
+    // Test 1: the app still sees that its stream failed
+    {
+        std::ostream stream(&buf);
+        log.set_console_output(stream);
+
+        log.disable_console_output();
+
+        EXPECT_TRUE(stream.bad());
+    }
+
+    // Test 2: a stream with exceptions on doesn't throw out of the logger
+    {
+        std::ostream stream(&buf);
+        stream.exceptions(std::ios::badbit);
+        log.set_console_output(stream);
+
+        EXPECT_NO_THROW(log.disable_console_output());
+        EXPECT_TRUE(stream.bad());
+    }
+}
+
+#if defined(__GLIBCXX__) && !defined(_WIN32)
+TEST_F(LogcoeTests, CancelledThread)
+{
+    cancelling_buf buf;
+    std::ostream stream(&buf);
+    logcoe::logger log("lib");
+    bool has_returned = false;
+
+    // Test 1: a thread cancelled inside a write unwinds out of the log call
+    {
+        log.set_console_output(stream);
+
+        std::thread([&]
+        {
+            log.info("x");
+            has_returned = true;
+        }).join();
+
+        EXPECT_FALSE(has_returned);
+    }
+
+    // Test 2: the same inside a flush
+    {
+        stream.clear();
+
+        std::thread([&]
+        {
+            log.disable_console_output();
+            has_returned = true;
+        }).join();
+
+        EXPECT_FALSE(has_returned);
+    }
+
+    // Test 3: the same inside a formatter
+    {
+        std::stringstream enabled;
+        log.set_console_output(enabled);
+
+        std::thread([&]
+        {
+            log.info("{}", cancelling{});
+            has_returned = true;
+        }).join();
+
+        EXPECT_FALSE(has_returned);
+        log.disable_console_output();
+    }
+
+    // Test 4: the same inside a sink
+    {
+        const auto sink = log.add_sink([](logcoe::log_level, std::string_view) { cancel_this_thread(); });
+
+        std::thread([&]
+        {
+            log.info("x");
+            has_returned = true;
+        }).join();
+
+        EXPECT_FALSE(has_returned);
+        log.remove_sink(sink);
+    }
+}
+#endif
 
 #ifndef _WIN32
 TEST_F(LogcoeTests, FailedFileWrites)

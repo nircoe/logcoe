@@ -265,12 +265,16 @@ Call sites compile unchanged, but nothing is logged, formatted or written to a f
   Color codes and tabs stay, and a line with a color code ends with a color reset.
 - A new line in a message continues on an indented line, also in the file and the sinks.\
   One trailing newline is dropped.
-- A raw `0x9b` byte that is not valid UTF-8 passes through.
+- A raw byte from `0x80` to `0x9f` that is not valid UTF-8 passes through.
+- The Unicode line separators `U+2028` and `U+2029` and the bidi controls pass through.
+- Every color code passes through, also conceal (`ESC[8m`), which can hide the text after it in a terminal.
 - `set_time_format` takes standard `strftime` specifiers except `%n`, color codes, tabs and plain text.\
   `%-d`, `%s` and other platform extras are rejected, so a format that used them now fails.
 - A console stream that blocks also blocks all loggers, and one that logs from inside its own write deadlocks.
 - A console stream that your app left in a failed state gets nothing until the app clears it.
 - After failed writes, up to about 8 KB of old lines can appear later, and one may be cut off.
+- A failed write clears the error state of the console stream, so your own check of `std::cout` no longer shows it.
+- A very large message can throw `std::bad_alloc` out of a log call.
 - Log files get the process's default mode, and child processes inherit the open file.
 - A path you pass to `set_file_output` is truncated, and symlinks are followed.
 - `set_file_output("")` picks a file name and creates the file exclusively.\
