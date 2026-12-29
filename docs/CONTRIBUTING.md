@@ -5,9 +5,8 @@
 ### Prerequisites
 - CMake 3.22+
 - C++23 compiler with `<expected>` and `<format>` (GCC 13+, Clang 17+ with libc++, Xcode 15.3+, MSVC 2022 17.3+)
-- Git.\
-  When `LOGCOE_BUILD_TESTS` is ON, CMake downloads [testcoe](https://github.com/nircoe/testcoe), a test runner
-  library, which fetches [GoogleTest](https://github.com/google/googletest) with Git
+- When `LOGCOE_BUILD_TESTS` is ON, CMake downloads [testcoe](https://github.com/nircoe/testcoe), a test runner
+  library, which downloads [GoogleTest](https://github.com/google/googletest)
 
 ### Building from Source
 
