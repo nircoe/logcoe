@@ -220,6 +220,7 @@ Local time comes from `localtime_s` on Windows and `localtime_r` on Linux and ma
 ### Build System Integration
 - The `logcoe` target requires `cxx_std_23` as an `INTERFACE` compile feature, so consumers that link it get C++23
 - Library type: static
+- On MinGW, consumers that link `logcoe` are linked with `-static`
 
 ## Build Stripping
 
