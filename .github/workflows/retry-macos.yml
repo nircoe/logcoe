@@ -17,8 +17,8 @@ jobs:
       RUN: ${{ github.event.workflow_run.id }}
       REPO: ${{ github.repository }}
     steps:
-      - name: Rerun if no runner took the job
+      - name: Rerun the macOS job if no runner took it
         run: |
-          never_started=$(gh api "repos/$REPO/actions/runs/$RUN/jobs" \
-            --jq '[.jobs[] | select(.conclusion != "success" and (.steps | length) == 0)] | length')
-          if [ "$never_started" -gt 0 ]; then gh run rerun "$RUN" --failed --repo "$REPO"; fi
+          id=$(gh api "repos/$REPO/actions/runs/$RUN/jobs" \
+            --jq '[.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0 and (.name | startswith("macOS")))][0].id // empty')
+          if [ -n "$id" ]; then gh run rerun --repo "$REPO" --job "$id"; fi

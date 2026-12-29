@@ -5,9 +5,8 @@
 ### Prerequisites
 - CMake 3.22+
 - C++23 compiler with `<expected>` and `<format>` (GCC 13+, Clang 17+ with libc++, Xcode 15.3+, MSVC 2022 17.3+)
-- Git.\
-  When `LOGCOE_BUILD_TESTS` is ON, CMake downloads [testcoe](https://github.com/nircoe/testcoe), a test runner
-  library, which fetches [GoogleTest](https://github.com/google/googletest) with Git
+- When `LOGCOE_BUILD_TESTS` is ON, CMake downloads [testcoe](https://github.com/nircoe/testcoe), a test runner
+  library, which downloads [GoogleTest](https://github.com/google/googletest)
 
 ### Building from Source
 
@@ -62,7 +61,6 @@ logcoe/
 │   └── test_seams.hpp                  # Test-only hooks
 ├── tests/
 │   ├── CMakeLists.txt
-│   ├── main.cpp                        # Test runner
 │   ├── logcoe_tests.cpp                # Functional tests
 │   ├── logcoe_thread_tests.cpp         # Thread safety tests
 │   ├── logcoe_strip_tests.cpp          # Stub tests, stripped configs only
@@ -123,7 +121,7 @@ Check that the lines you add or change are covered by your tests, or say why not
 - A new `logger` member defined in `src/logcoe.cpp` needs a no-op stub in its `LOGCOE_STRIP` branch
 - Every new `logger` member needs a case in `logcoe_strip_tests.cpp`
 - Name test files `*_tests.cpp` and fixtures `*Tests`
-- Add a new fixture to the suite list in the help text of `tests/main.cpp`
+- Describe a new fixture with `TESTCOE_DESCRIBE_SUITE` in its test file, `--help` shows it
 
 ### Pull Request Process
 
