@@ -13,7 +13,7 @@
 - Breaking: the CMake install rules are removed
 - Breaking: on MinGW, anything linking `logcoe` is linked with `-static`
 - Breaking: a new logger prints to `std::cout` at `debug` with no setup, so library loggers print too
-- Breaking: multi-line messages are indented, control characters are written as text and one trailing newline is dropped
+- Breaking: multi-line messages are indented, control characters other than tabs and color codes are written as text and one trailing newline is dropped
 - Format-style calls such as `info("{} files", 12)`, where an unused argument fails to compile
 - A log level for each output, and `is_enabled(level)` to skip building costly messages
 - Custom sinks
