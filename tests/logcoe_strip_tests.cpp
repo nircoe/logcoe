@@ -1,6 +1,7 @@
 #include <logcoe.hpp>
 #include <gtest/gtest.h>
 #include <support/counted_value.hpp>
+#include <testcoe.hpp>
 #include <chrono>
 #include <filesystem>
 #include <sstream>
@@ -13,6 +14,8 @@ using namespace test_utils;
 //==============================================================================
 //                    LogcoeStripTests - stripped stubs
 //==============================================================================
+
+TESTCOE_DESCRIBE_SUITE(LogcoeStripTests, "No-op stub tests");
 
 class LogcoeStripTests : public ::testing::Test
 {

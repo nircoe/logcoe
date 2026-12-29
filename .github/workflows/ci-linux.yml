@@ -67,7 +67,8 @@ jobs:
           working-directory: build
           run: |
             ./tests/logcoe_tests
-            if ./tests/logcoe_tests --gtest_list_tests | grep -q '^LogcoeStripTests'; then exit 1; fi
+            tests=$(./tests/logcoe_tests --list)
+            if grep -q '^LogcoeStripTests' <<< "$tests"; then exit 1; fi
           shell: bash
 
         - name: Configure CMake (stripped)
@@ -90,7 +91,8 @@ jobs:
         - name: Check the build is stripped
           working-directory: build-stripped
           run: |
-            ./tests/logcoe_tests --gtest_list_tests | grep -q '^LogcoeStripTests'
+            tests=$(./tests/logcoe_tests --list)
+            grep -q '^LogcoeStripTests' <<< "$tests"
           shell: bash
 
     format-check:

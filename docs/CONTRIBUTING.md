@@ -62,7 +62,6 @@ logcoe/
 │   └── test_seams.hpp                  # Test-only hooks
 ├── tests/
 │   ├── CMakeLists.txt
-│   ├── main.cpp                        # Test runner
 │   ├── logcoe_tests.cpp                # Functional tests
 │   ├── logcoe_thread_tests.cpp         # Thread safety tests
 │   ├── logcoe_strip_tests.cpp          # Stub tests, stripped configs only
@@ -123,7 +122,7 @@ Check that the lines you add or change are covered by your tests, or say why not
 - A new `logger` member defined in `src/logcoe.cpp` needs a no-op stub in its `LOGCOE_STRIP` branch
 - Every new `logger` member needs a case in `logcoe_strip_tests.cpp`
 - Name test files `*_tests.cpp` and fixtures `*Tests`
-- Add a new fixture to the suite list in the help text of `tests/main.cpp`
+- Describe a new fixture with `TESTCOE_DESCRIBE_SUITE` in its test file, `--help` shows it
 
 ### Pull Request Process
 

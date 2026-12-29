@@ -3,6 +3,7 @@
 #include <support/console_guard.hpp>
 #include <support/counted_value.hpp>
 #include <test_seams.hpp>
+#include <testcoe.hpp>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -226,6 +227,8 @@ template <> struct std::formatter<cancelling> : std::formatter<std::string_view>
 //==============================================================================
 //                    LogcoeTests - Functional behavior
 //==============================================================================
+
+TESTCOE_DESCRIBE_SUITE(LogcoeTests, "Functional tests");
 
 class LogcoeTests : public ::testing::Test
 {

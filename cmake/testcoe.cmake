@@ -13,8 +13,8 @@ function(logcoe_fetch_testcoe)
 
     FetchContent_Declare(
         testcoe
-        URL https://github.com/nircoe/testcoe/archive/refs/tags/v0.3.0.tar.gz
-        URL_HASH SHA256=5dfc2af4a32ffb2fa42413c457523c144bc81c8e5c38ee54235a0d41e2adc692
+        URL https://github.com/nircoe/testcoe/archive/refs/tags/v0.4.0.tar.gz
+        URL_HASH SHA256=5b83afe5f8577ad43aeb1c9fd28a837a7ac2c915de5fe5e6e3fe08866b77c816
     )
     FetchContent_MakeAvailable(testcoe)
 endfunction()

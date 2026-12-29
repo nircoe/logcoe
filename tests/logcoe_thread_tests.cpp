@@ -1,5 +1,6 @@
 #include <logcoe.hpp>
 #include <gtest/gtest.h>
+#include <testcoe.hpp>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -14,6 +15,8 @@
 //==============================================================================
 //                    LogcoeThreadTests - Thread safety
 //==============================================================================
+
+TESTCOE_DESCRIBE_SUITE(LogcoeThreadTests, "Thread safety tests");
 
 class LogcoeThreadTests : public ::testing::Test
 {
