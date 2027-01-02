@@ -320,6 +320,49 @@ TEST_F(LogcoeThreadTests, ConcurrentOutputConfigChange)
 }
 
 //==============================================================================
+//                        Concurrent Level Checks
+//==============================================================================
+
+TEST_F(LogcoeThreadTests, ConcurrentLevelChecks)
+{
+    // Test 1: one thread changes levels and outputs while the others log and check the level
+    {
+        logcoe::logger log("lib");
+        log.set_console_output(m_test_stream);
+        std::atomic<bool> is_done = false;
+        std::vector<std::thread> threads;
+
+        for (int i = 0; i < NUM_THREADS; ++i)
+            threads.emplace_back([&log, &is_done]
+            {
+                while (!is_done)
+                {
+                    if (log.is_enabled(logcoe::log_level::debug)) log.debug("debug message");
+                    log.info("info {}", "message");
+                    std::this_thread::yield();
+                }
+            });
+
+        for (int i = 0; i < MESSAGES_PER_THREAD; ++i)
+        {
+            log.set_log_level(logcoe::log_level::error);
+            log.set_log_level(logcoe::log_level::debug, logcoe::log_output::console);
+            log.disable_console_output();
+            EXPECT_TRUE(log.set_file_output(m_test_filename).has_value());
+            log.disable_file_output();
+            const auto id = log.add_sink([](logcoe::log_level, std::string_view) { });
+            log.remove_sink(id);
+            log.set_console_output(m_test_stream);
+        }
+        is_done = true;
+        for (auto &thread : threads)
+            thread.join();
+
+        EXPECT_TRUE(log.is_enabled(logcoe::log_level::debug));
+    }
+}
+
+//==============================================================================
 //                        Concurrent Loggers
 //==============================================================================
 

@@ -14,6 +14,7 @@
 #endif
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
@@ -80,20 +81,22 @@ namespace
 
         constexpr const char *DEFAULT_TIME_FORMAT = "%d/%m/%Y__%H:%M:%S";
 
-        // Empty when the result doesn't fit or the format writes nothing
-        std::string try_format_time(const char *format)
+        std::time_t read_clock()
         {
-            auto now = std::chrono::system_clock::now();
-            std::time_t time_t_now = std::chrono::system_clock::to_time_t(now);
     #ifdef LOGCOE_BUILD_TESTS
-            if (g_forced_time) time_t_now = *g_forced_time;
+            if (g_forced_time) return *g_forced_time;
     #endif
+            return std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+        }
 
+        // Empty when the result doesn't fit or the format writes nothing
+        std::string try_format_time(const char *format, std::time_t time)
+        {
             std::tm tm_now;
     #ifdef _WIN32
-            localtime_s(&tm_now, &time_t_now);
+            localtime_s(&tm_now, &time);
     #else
-            localtime_r(&time_t_now, &tm_now);
+            localtime_r(&time, &tm_now);
     #endif
 
             char buffer[256];
@@ -103,10 +106,10 @@ namespace
             return std::string(buffer, length);
         }
 
-        std::string format_time(const std::string &format)
+        std::string format_time(const std::string &format, std::time_t time)
         {
-            std::string result = try_format_time(format.c_str());
-            return result.empty() ? try_format_time(DEFAULT_TIME_FORMAT) : result;
+            std::string result = try_format_time(format.c_str(), time);
+            return result.empty() ? try_format_time(DEFAULT_TIME_FORMAT, time) : result;
         }
 
         // Length of the color code at the start of the text, 0 when there is none
@@ -285,7 +288,7 @@ namespace
             }
             if (!tag.empty()) tag += '_';
 
-            const std::string stem = "logcoe_" + tag + format_time("%Y-%m-%d_%H-%M-%S");
+            const std::string stem = "logcoe_" + tag + format_time("%Y-%m-%d_%H-%M-%S", read_clock());
             std::string filename = stem + ".log";
             std::error_code ec;
             // exists() follows links, so it misses a symlink with no target
@@ -397,8 +400,8 @@ namespace logcoe
 #ifdef LOGCOE_STRIP
     logger::logger(std::string) { }
     logger::~logger() = default;
-    logger::logger(logger &&) noexcept = default;
-    logger &logger::operator=(logger &&) noexcept = default;
+    logger::logger(logger &&) noexcept { }
+    logger &logger::operator=(logger &&) noexcept { return *this; }
 
     void logger::set_log_level(log_level) { }
     void logger::set_log_level(log_level, log_output) { }
@@ -429,22 +432,29 @@ namespace logcoe
 
     bool logger::sink_accepts(log_level level) const { return !m_sinks.empty() && level >= m_sink_level; }
 
-    logger::log_line logger::make_line(log_level level, std::string_view tag, std::string_view message) const
+    logger::log_line logger::make_line(log_level level,
+                                       std::time_t time,
+                                       std::string_view tag,
+                                       std::string_view message)
     {
-        const std::string timestamp = ::internal::format_time(m_time_format);
+        if (m_cached_time.empty() || time != m_cached_second)
+        {
+            m_cached_time = ::internal::format_time(m_time_format, time);
+            m_cached_second = time;
+        }
         const auto level_name = ::internal::get_log_level_as_string(level);
         if (message.ends_with('\n')) message.remove_suffix(message.ends_with("\r\n") ? 2 : 1);
         const std::string safe_message = ::internal::escape(message, ::internal::newline_mode::indent);
 
         log_line line;
         line.m_text = tag.empty()
-                          ? std::format("[{}] [{}]: {}", timestamp, level_name, safe_message)
-                          : std::format("[{}] [{}] [{}]: {}", timestamp, level_name,
+                          ? std::format("[{}] [{}]: {}", m_cached_time, level_name, safe_message)
+                          : std::format("[{}] [{}] [{}]: {}", m_cached_time, level_name,
                                         ::internal::escape(tag, ::internal::newline_mode::escape), safe_message);
         // Every escape byte left belongs to a color code
         if (line.m_text.contains('\x1b')) line.m_text += "\x1b[0m";
         // Not searched for, the time format may hold the same text
-        line.m_field_start = timestamp.size() + 3;
+        line.m_field_start = m_cached_time.size() + 3;
         return line;
     }
 
@@ -474,9 +484,9 @@ namespace logcoe
         const ::sink_guard guard;
         auto report = [this](std::string_view reason)
         {
-            write_to_console_and_file(
-                make_line(log_level::error, "logcoe", std::format("Sink threw an exception: {}", reason)),
-                log_level::error);
+            write_to_console_and_file(make_line(log_level::error, ::internal::read_clock(), "logcoe",
+                                                std::format("Sink threw an exception: {}", reason)),
+                                      log_level::error);
         };
 
         for (const auto &entry : m_sinks)
@@ -512,7 +522,7 @@ namespace logcoe
 
         auto report = [this](std::string_view message, log_output failed)
         {
-            const log_line line = make_line(log_level::error, "logcoe", message);
+            const log_line line = make_line(log_level::error, ::internal::read_clock(), "logcoe", message);
             write_to_console_and_file(line, log_level::error, failed);
             if (sink_accepts(log_level::error)) call_sinks(line.m_text, log_level::error);
         };
@@ -522,7 +532,9 @@ namespace logcoe
 
     void logger::log(log_level level, std::string_view message)
     {
-        write_to_outputs(make_line(level, m_tag, message), level);
+        if (!is_enabled(level)) return;
+        std::scoped_lock lock(::get_globals().m_mutex);
+        write_to_outputs(make_line(level, ::internal::read_clock(), m_tag, message), level);
     }
 
     void logger::log_format(log_level level, std::string_view fmt, std::format_args args)
@@ -547,18 +559,21 @@ namespace logcoe
             message = "Failed to format message: unknown exception";
         }
 
-        std::scoped_lock lock(::get_globals().m_mutex);
-        if (has_failed)
-            write_to_outputs(make_line(log_level::error, "logcoe", message), log_level::error);
-        else
+        if (!has_failed)
+        {
             log(level, message);
+            return;
+        }
+
+        std::scoped_lock lock(::get_globals().m_mutex);
+        write_to_outputs(make_line(log_level::error, ::internal::read_clock(), "logcoe", message), log_level::error);
     }
 
     std::unexpected<error_reason> logger::report_open_failure(const std::string &filename)
     {
         const auto name = ::internal::escape(filename, ::internal::newline_mode::escape);
-        write_to_outputs(make_line(log_level::error, "logcoe", std::format("Failed to open log file: {}", name)),
-                         log_level::error);
+        const auto message = std::format("Failed to open log file: {}", name);
+        write_to_outputs(make_line(log_level::error, ::internal::read_clock(), "logcoe", message), log_level::error);
         return std::unexpected(error_reason::file_open_failure);
     }
 
@@ -568,6 +583,7 @@ namespace logcoe
         ::get_globals().m_log_files.erase(m_file_key);
         m_file_key.clear();
         m_file_health = {};
+        update_enabled_level();
     }
 
     // The result is cached, so a log line doesn't read the environment or ask the system about the terminal
@@ -592,10 +608,20 @@ namespace logcoe
         }
     }
 
+    void logger::update_enabled_level()
+    {
+        log_level lowest = log_level::none;
+        if (m_console_stream) lowest = std::min(lowest, m_console_level);
+        if (m_file_stream.is_open()) lowest = std::min(lowest, m_file_level);
+        if (!m_sinks.empty()) lowest = std::min(lowest, m_sink_level);
+        m_enabled_level.store(lowest, std::memory_order_relaxed);
+    }
+
     logger::logger(std::string tag)
         : m_tag(std::move(tag)), m_time_format(::internal::DEFAULT_TIME_FORMAT), m_console_stream(&std::cout)
     {
         update_color();
+        update_enabled_level();
     }
 
     // Doesn't flush the console stream, it may be gone already. A capture that logs from its destructor needs it alive
@@ -606,6 +632,7 @@ namespace logcoe
         {
             std::scoped_lock lock(::get_globals().m_mutex);
             m_sinks.swap(old_sinks);
+            update_enabled_level();
         }
         // A capture's destructor may log or set a file, so the file closes only after the captures are gone
         old_sinks.clear();
@@ -627,6 +654,7 @@ namespace logcoe
         other.m_file_key.clear();
         m_tag = std::move(other.m_tag);
         m_time_format = std::move(other.m_time_format);
+        m_cached_time.clear();
         m_sinks.swap(old_sinks);
         m_sinks.swap(other.m_sinks);
         m_console_stream = other.m_console_stream;
@@ -638,6 +666,7 @@ namespace logcoe
         m_console_health = other.m_console_health;
         m_file_health = other.m_file_health;
         m_is_moved_from = std::exchange(other.m_is_moved_from, true);
+        update_enabled_level();
         return *this;
     }
 
@@ -648,6 +677,7 @@ namespace logcoe
         m_console_level = level;
         m_file_level = level;
         m_sink_level = level;
+        update_enabled_level();
     }
 
     void logger::set_log_level(log_level level, log_output target)
@@ -666,6 +696,7 @@ namespace logcoe
                 m_sink_level = level;
                 break;
         }
+        update_enabled_level();
     }
 
     void logger::set_console_output(std::ostream &stream)
@@ -676,6 +707,7 @@ namespace logcoe
         m_console_stream = &stream;
         m_console_health = {};
         update_color();
+        update_enabled_level();
     }
 
     void logger::set_console_color(color_mode mode)
@@ -705,7 +737,8 @@ namespace logcoe
         auto report_in_use = [&]
         {
             const auto name = ::internal::escape(path, ::internal::newline_mode::escape);
-            write_to_outputs(make_line(log_level::error, "logcoe", std::format("Log file already in use: {}", name)),
+            const auto message = std::format("Log file already in use: {}", name);
+            write_to_outputs(make_line(log_level::error, ::internal::read_clock(), "logcoe", message),
                              log_level::error);
         };
 
@@ -737,6 +770,7 @@ namespace logcoe
         }
         g.m_log_files.insert(key);
         m_file_key = std::move(key);
+        update_enabled_level();
         return {};
     }
 
@@ -746,6 +780,7 @@ namespace logcoe
         std::scoped_lock lock(::get_globals().m_mutex);
         ::internal::flush_console(m_console_stream);
         m_console_stream = nullptr;
+        update_enabled_level();
     }
 
     void logger::disable_file_output()
@@ -761,15 +796,18 @@ namespace logcoe
         if (g_is_in_sink) return std::unexpected(error_reason::called_from_sink);
         std::scoped_lock lock(::get_globals().m_mutex);
 
-        if (!::internal::is_valid_time_format(format) || ::internal::try_format_time(format.c_str()).empty())
+        if (!::internal::is_valid_time_format(format) ||
+            ::internal::try_format_time(format.c_str(), ::internal::read_clock()).empty())
         {
             const auto message = std::format("Invalid time format provided: \"{}\". Keeping the current format",
                                              ::internal::escape(format, ::internal::newline_mode::escape));
-            write_to_outputs(make_line(log_level::error, "logcoe", message), log_level::error);
+            write_to_outputs(make_line(log_level::error, ::internal::read_clock(), "logcoe", message),
+                             log_level::error);
             return std::unexpected(error_reason::invalid_time_format);
         }
 
         m_time_format = format;
+        m_cached_time.clear();
 
         return {};
     }
@@ -785,6 +823,7 @@ namespace logcoe
         const sink_id id = g.m_next_sink_id++;
         entry->m_id = id;
         m_sinks.push_back(std::move(entry));
+        update_enabled_level();
         return id;
     }
 
@@ -798,6 +837,7 @@ namespace logcoe
         if (it == m_sinks.end()) return;
         removed = std::move(*it);
         m_sinks.erase(it);
+        update_enabled_level();
     }
 
     log_level logger::get_log_level() const
@@ -834,37 +874,16 @@ namespace logcoe
     bool logger::is_enabled(log_level level) const
     {
         if (m_is_moved_from || g_is_in_sink) return false;
-        std::scoped_lock lock(::get_globals().m_mutex);
-        return level != log_level::none && (console_accepts(level) || file_accepts(level) || sink_accepts(level));
+        return level != log_level::none && level >= m_enabled_level.load(std::memory_order_relaxed);
     }
 
-    void logger::debug(std::string_view message)
-    {
-        if (m_is_moved_from || g_is_in_sink) return;
-        std::scoped_lock lock(::get_globals().m_mutex);
-        log(log_level::debug, message);
-    }
+    void logger::debug(std::string_view message) { log(log_level::debug, message); }
 
-    void logger::info(std::string_view message)
-    {
-        if (m_is_moved_from || g_is_in_sink) return;
-        std::scoped_lock lock(::get_globals().m_mutex);
-        log(log_level::info, message);
-    }
+    void logger::info(std::string_view message) { log(log_level::info, message); }
 
-    void logger::warning(std::string_view message)
-    {
-        if (m_is_moved_from || g_is_in_sink) return;
-        std::scoped_lock lock(::get_globals().m_mutex);
-        log(log_level::warning, message);
-    }
+    void logger::warning(std::string_view message) { log(log_level::warning, message); }
 
-    void logger::error(std::string_view message)
-    {
-        if (m_is_moved_from || g_is_in_sink) return;
-        std::scoped_lock lock(::get_globals().m_mutex);
-        log(log_level::error, message);
-    }
+    void logger::error(std::string_view message) { log(log_level::error, message); }
 #endif
 
 } // namespace logcoe

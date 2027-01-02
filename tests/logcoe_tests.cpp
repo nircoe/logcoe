@@ -524,6 +524,73 @@ TEST_F(LogcoeTests, IsEnabled)
 
         EXPECT_FALSE(log.is_enabled(logcoe::log_level::error));
     }
+
+    // Test 6: a console turned back on counts again with its level
+    {
+        m_test_stream.str("");
+        log.set_console_output(m_test_stream);
+
+        log.debug("low");
+        log.info("high");
+
+        EXPECT_FALSE(log.is_enabled(logcoe::log_level::debug));
+        EXPECT_TRUE(log.is_enabled(logcoe::log_level::info));
+        EXPECT_FALSE(m_test_stream.str().contains("low"));
+        EXPECT_TRUE(m_test_stream.str().contains("high"));
+    }
+
+    // Test 7: a failed file open leaves file output off, so its level stops counting
+    {
+        ASSERT_TRUE(log.set_file_output(unique_file()).has_value());
+        log.set_log_level(logcoe::log_level::debug, logcoe::log_output::file);
+        EXPECT_TRUE(log.is_enabled(logcoe::log_level::debug));
+
+        EXPECT_FALSE(log.set_file_output(".").has_value());
+
+        EXPECT_FALSE(log.is_enabled(logcoe::log_level::debug));
+        EXPECT_TRUE(log.is_enabled(logcoe::log_level::info));
+    }
+
+    // Test 8: the sink level counts from add_sink to remove_sink, and follows set_log_level
+    {
+        std::vector<std::string> lines;
+        log.set_log_level(logcoe::log_level::debug, logcoe::log_output::sink);
+        EXPECT_FALSE(log.is_enabled(logcoe::log_level::debug));
+
+        const auto id = log.add_sink([&lines](logcoe::log_level, std::string_view line) { lines.emplace_back(line); });
+        EXPECT_TRUE(log.is_enabled(logcoe::log_level::debug));
+
+        log.set_log_level(logcoe::log_level::error, logcoe::log_output::sink);
+        EXPECT_FALSE(log.is_enabled(logcoe::log_level::debug));
+
+        log.set_log_level(logcoe::log_level::debug, logcoe::log_output::sink);
+        log.debug("to the sink");
+        EXPECT_EQ(lines.size(), 1u);
+
+        log.remove_sink(id);
+        EXPECT_FALSE(log.is_enabled(logcoe::log_level::debug));
+    }
+
+    // Test 9: a move brings the levels of the source with it
+    {
+        m_test_stream.str("");
+        log.set_log_level(logcoe::log_level::error);
+
+        logcoe::logger moved(std::move(log));
+
+        EXPECT_FALSE(moved.is_enabled(logcoe::log_level::warning));
+        EXPECT_TRUE(moved.is_enabled(logcoe::log_level::error));
+
+        logcoe::logger target("target");
+        target = std::move(moved);
+        target.warning("low");
+        target.error("high");
+
+        EXPECT_FALSE(target.is_enabled(logcoe::log_level::warning));
+        EXPECT_TRUE(target.is_enabled(logcoe::log_level::error));
+        EXPECT_FALSE(m_test_stream.str().contains("low"));
+        EXPECT_TRUE(m_test_stream.str().contains("high"));
+    }
 }
 
 //==============================================================================
@@ -933,6 +1000,39 @@ TEST_F(LogcoeTests, TimeFormat)
 
         ASSERT_FALSE(result.has_value());
         EXPECT_EQ(result.error(), logcoe::error_reason::invalid_time_format);
+    }
+
+    // Test 5: a new format applies within the same second, and the next second gets new text
+    {
+        const time_guard guard(1000);
+        m_test_stream.str("");
+
+        ASSERT_TRUE(log.set_time_format("first %S").has_value());
+        log.info("a");
+        ASSERT_TRUE(log.set_time_format("second %S").has_value());
+        log.info("b");
+        logcoe::internal::force_time(1001);
+        log.info("c");
+
+        EXPECT_TRUE(m_test_stream.str().contains("[first 40] [INFO] [lib]: a"));
+        EXPECT_TRUE(m_test_stream.str().contains("[second 40] [INFO] [lib]: b"));
+        EXPECT_TRUE(m_test_stream.str().contains("[second 41] [INFO] [lib]: c"));
+    }
+
+    // Test 6: a moved logger uses its own format within a second the target already logged in
+    {
+        const time_guard guard(1000);
+        m_test_stream.str("");
+        logcoe::logger source("source");
+        source.set_console_output(m_test_stream);
+        ASSERT_TRUE(source.set_time_format("source %S").has_value());
+        log.info("a");
+        source.info("b");
+
+        log = std::move(source);
+        log.info("c");
+
+        EXPECT_TRUE(m_test_stream.str().contains("[source 40] [INFO] [source]: c"));
     }
 }
 
