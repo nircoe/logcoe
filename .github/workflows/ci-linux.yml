@@ -236,3 +236,20 @@ jobs:
           working-directory: build
           run: ./tests/logcoe_tests
           shell: bash
+
+        - name: Configure CMake (thread)
+          run: |
+            cmake -B build-thread -G Ninja -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
+                -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-fsanitize=thread" \
+                -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+                -DLOGCOE_BUILD_TESTS=ON
+          shell: bash
+
+        - name: Build (thread)
+          run: cmake --build build-thread
+          shell: bash
+
+        - name: Run tests (thread)
+          working-directory: build-thread
+          run: ./tests/logcoe_tests
+          shell: bash

@@ -1,8 +1,10 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <concepts>
 #include <cstddef>
+#include <ctime>
 #include <expected>
 #include <filesystem>
 #include <format>
@@ -156,35 +158,44 @@ namespace logcoe
         std::filesystem::path m_file_key;
         std::string m_tag;
         std::string m_time_format;
+        std::time_t m_cached_second = 0;
+        std::string m_cached_time; // empty when nothing is cached
         std::vector<std::unique_ptr<sink_entry>> m_sinks;
         std::ostream *m_console_stream = nullptr;
         log_level m_console_level = log_level::debug;
         log_level m_file_level = log_level::debug;
         log_level m_sink_level = log_level::debug;
+        // Lowest level any output accepts, none when there is no such output. Atomic so is_enabled() doesn't lock,
+        // update_enabled_level() keeps it up to date
+        std::atomic<log_level> m_enabled_level{log_level::none};
         color_mode m_color_mode = color_mode::automatic;
         bool m_is_color_enabled = false;
         bool m_is_moved_from = false;
         output_health m_console_health;
         output_health m_file_health;
 
-        // Takes the mutex itself, the format calls below come in without it
+        // These two take the mutex themselves, the log calls below come in without it
         void log_format(log_level level, std::string_view fmt, std::format_args args);
+        void log(log_level level, std::string_view message);
 
         // The private helpers from here on expect the global mutex to be held
         [[nodiscard]] bool console_accepts(log_level level) const;
         [[nodiscard]] bool file_accepts(log_level level) const;
         [[nodiscard]] bool sink_accepts(log_level level) const;
-        [[nodiscard]] log_line make_line(log_level level, std::string_view tag, std::string_view message) const;
+        [[nodiscard]] log_line make_line(log_level level,
+                                         std::time_t time,
+                                         std::string_view tag,
+                                         std::string_view message);
         void write_to_console_and_file(const log_line &line,
                                        log_level level,
                                        std::optional<log_output> skipped = std::nullopt);
         void call_sinks(const std::string &formatted_message, log_level level);
         void write_to_outputs(const log_line &line, log_level level);
         void report_write_failures();
-        void log(log_level level, std::string_view message);
         [[nodiscard]] std::unexpected<error_reason> report_open_failure(const std::string &filename);
         void close_file();
         void update_color();
+        void update_enabled_level();
 
     public:
         explicit logger(std::string tag);
